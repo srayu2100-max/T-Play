@@ -2,6 +2,7 @@
 
 import os
 import random
+import sys
 import threading
 from dataclasses import asdict
 
@@ -120,8 +121,11 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.setSpacing(0)
 
         if not self.player.available:
-            banner = QtWidgets.QLabel("T-Play's audio engine could not start, so nothing can play. "
-                                      "Reinstall T-Play, or run: pip install -r requirements.txt")
+            hint = ("On Linux, install your system's libva and PulseAudio packages "
+                    "(Ubuntu/Debian: sudo apt install libva2 libva-drm2 libpulse0)." if sys.platform.startswith("linux")
+                    else "Reinstall T-Play.")
+            banner = QtWidgets.QLabel("T-Play's audio engine could not start, so nothing can play. %s\nDetails: %s"
+                                      % (hint, self.player.error or "unknown"))
             banner.setObjectName("banner")
             banner.setWordWrap(True)
             outer.addWidget(banner)

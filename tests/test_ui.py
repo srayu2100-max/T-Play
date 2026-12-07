@@ -163,7 +163,7 @@ def test_built_in_player_reads_and_finishes_a_real_file(app, tmp_path):
         tone.setframerate(8000)
         tone.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 5))) for i in range(8000)))
     player = Player()
-    assert player.available
+    assert player.available, player.error
     assert player.play(str(path))
     clock = QtCore.QElapsedTimer()
     clock.start()

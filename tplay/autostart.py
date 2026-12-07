@@ -34,8 +34,9 @@ def enable(platform=None, home=None, cmd=None):
     cmd = cmd or command()
     if platform == "win32":
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
-                            0, winreg.KEY_SET_VALUE) as key:
+        # CreateKeyEx also opens the startup list when it exists, and makes it when it doesn't.
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                                0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, " ".join(_quote(a) for a in cmd))
     elif platform == "darwin":
         path = mac_plist_path(home)

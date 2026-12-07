@@ -35,7 +35,7 @@ python -m tplay
 
 Options: `--autoplay` starts playing the saved queue at once; `--background` starts without opening the window; `--smoke-test` checks that playback works and exits.
 
-On Linux, the system needs PulseAudio or PipeWire for sound (standard on Ubuntu, Fedora, Mint and most desktops).
+On Linux, the system needs PulseAudio or PipeWire for sound and the libva library (both standard on Ubuntu, Fedora, Mint and most desktops). If T-Play says its audio engine could not start, on Ubuntu or Debian run `sudo apt install libva2 libva-drm2 libpulse0`.
 
 Settings and the offline cache are kept in `%APPDATA%\T-Play` on Windows, `~/Library/Application Support/T-Play` on macOS, and `~/.config/t-play` on Linux.
 
