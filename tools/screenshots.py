@@ -164,6 +164,21 @@ def main(folder):
     setup.show()
     shot(setup, "17-business-setup")
     setup.close()
+    from tplay.schedule_ui import AnnouncementsDialog
+    settings["announcements"] = [
+        {"id": 1, "name": "Happy hour starts", "source": "/music/happy-hour.mp3", "days": [0, 1, 2, 3, 4, 5, 6],
+         "date": "", "times": ["17:00"]},
+        {"id": 2, "name": "Pool closes soon", "source": "/music/pool.mp3", "days": [5, 6], "date": "",
+         "times": ["18:45", "21:45"]}]
+    ann = AnnouncementsDialog(window.schedule_page, settings, "Main window", window)
+    ann.show()
+    shot(ann, "18-announcements")
+    ann.close()
+    from tplay.music_sources import MusicSourcesDialog
+    legal = MusicSourcesDialog(window)
+    legal.show()
+    shot(legal, "19-legal-music")
+    legal.close()
     from tplay.schedule_ui import CopyScheduleDialog
     copy = CopyScheduleDialog("Main window", [("Spa", "Spa"), ("@192.168.1.20:47811", "La Brasserie & Pool · Main hotel"),
                                               ("@10.8.0.5:47810", "Café · City outlet")], window)

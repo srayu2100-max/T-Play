@@ -73,9 +73,46 @@ jobs:
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: pyinstaller --noconfirm --windowed --name T-Play --icon assets/icon.png --add-data "tplay/fonts;tplay/fonts" run_tplay.py
+      - name: Sign the Windows app (when the certificate is set up)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERT_PFX) { Write-Host "No code-signing certificate yet: not signed."; exit 0 }
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "x64" } | Select-Object -Last 1
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 dist\T-Play\T-Play.exe
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
+          Remove-Item cert.pfx
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: pyinstaller --noconfirm --windowed --name T-Play --icon assets/icon.png --osx-bundle-identifier com.tplay.player --add-data "tplay/fonts:tplay/fonts" run_tplay.py
+      - name: macOS permissions and signing (Developer ID when the certificate is set up)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+        run: |
+          plist=dist/T-Play.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'T-Play measures how loud the room is to adjust the music (nothing is recorded).'" "$plist" || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'T-Play finds and controls the music zones on your network.'" "$plist" || true
+          if [ -n "$APPLE_CERT_P12" ]; then
+            echo "$APPLE_CERT_P12" | base64 --decode > cert.p12
+            security create-keychain -p tplay build.keychain
+            security default-keychain -s build.keychain
+            security unlock-keychain -p tplay build.keychain
+            security import cert.p12 -k build.keychain -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k tplay build.keychain
+            rm cert.p12
+            codesign --force --deep --options runtime --timestamp --entitlements packaging/macos/entitlements.plist \
+              --sign "$APPLE_SIGN_ID" dist/T-Play.app
+            echo "::notice title=macOS signing::Signed with $APPLE_SIGN_ID"
+          else
+            codesign --force --deep --sign - dist/T-Play.app      # no certificate yet: ad-hoc, as before
+          fi
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: pyinstaller --noconfirm --windowed --name T-Play --add-data "tplay/fonts:tplay/fonts" run_tplay.py
@@ -146,6 +183,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
           Move-Item installer\T-Play-Windows-Setup.exe T-Play-Windows-Setup.exe
           Compress-Archive -Path dist\T-Play -DestinationPath T-Play-Windows-Portable.zip
+      - name: Sign the Windows installer (when the certificate is set up)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERT_PFX) { exit 0 }
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "x64" } | Select-Object -Last 1
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 T-Play-Windows-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
+          Remove-Item cert.pfx
+          Write-Host "::notice title=Windows signing::App and installer signed"
       - name: Check the Windows installer installs, plays and uninstalls
         if: runner.os == 'Windows'
         shell: pwsh
@@ -207,6 +258,19 @@ jobs:
             sleep 10
           done
           test -f T-Play-macOS.dmg
+      - name: Notarize the DMG with Apple (when the Apple account is set up)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERT_P12" ] || [ -z "$APPLE_ID" ]; then echo "No Apple account yet: not notarized."; exit 0; fi
+          xcrun notarytool submit T-Play-macOS.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple T-Play-macOS.dmg
+          echo "::notice title=macOS notarization::DMG notarized and stapled"
       - name: Check the DMG opens and its app plays
         if: runner.os == 'macOS'
         run: |

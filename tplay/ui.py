@@ -215,6 +215,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.talio = Connection(self)
         self.talio.restart()
         self.announce_checked = self.clock()           # announcements due after this moment play
+        from .noise import NoiseFollower
+        self.noise = NoiseFollower(self)
+        self.noise.offset_changed.connect(self.on_noise)
+        QtCore.QTimer.singleShot(1000, self.restart_noise)
         self.jingle_timer = QtCore.QTimer(self)       # scheduled announcements (not the network one)
         self.jingle_timer.timeout.connect(self.run_announcements)
         self.jingle_timer.start(5000)
@@ -308,7 +312,8 @@ class MainWindow(QtWidgets.QMainWindow):
         sources = vbox(self._section("SOURCES"),
                        self._nav("Open folder", "folder", self.open_folder),
                        self._nav("Open files", "file", self.open_files),
-                       self._nav("Network stream", "globe", self.open_network_stream), spacing=2)
+                       self._nav("Network stream", "globe", self.open_network_stream),
+                       self._nav("Legal music", "music", self.open_music_sources), spacing=2)
         self.playlist_box = vbox(spacing=2)
         new_playlist = self._nav("New playlist", "plus", self.new_playlist)
         playlists = vbox(self._section("PLAYLISTS"), self.playlist_box, new_playlist, spacing=2)
@@ -688,6 +693,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page(self.PAGE_SONGS)
         self.url_edit.setFocus()
         self.url_edit.selectAll()
+
+    def open_music_sources(self):
+        from .music_sources import MusicSourcesDialog
+        MusicSourcesDialog(self).exec()
 
     def open_network_stream(self):
         dialog = NetworkStreamDialog(self)
@@ -1223,6 +1232,18 @@ class MainWindow(QtWidgets.QMainWindow):
                             source=item["source"], reason="announcement")
         return ok
 
+    def restart_noise(self):
+        if not self.settings["noise_on"]:
+            self.noise.stop()
+            return
+        problem = self.noise.start(self.settings["noise_device"], self.settings["noise_range"])
+        if problem:
+            self.statusBar().showMessage("Room noise: %s" % problem, 20000)
+
+    def on_noise(self, offset):
+        self.noise_offset = offset
+        self.set_volume(self.volume.value())
+
     def apply_limits(self):
         """The zone's volume limit applies to the sliders, the widget and remotes."""
         limit = self.settings["max_volume"]
@@ -1467,6 +1488,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.active and self.played_source:
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
+            self.restart_noise()
             self.talio.restart()
             self.zones_page.update_watch()
             self.zones_page.refresh()
@@ -2251,6 +2273,20 @@ class SettingsDialog(QtWidgets.QDialog):
             lambda _i: self.smtp_port.setValue({"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security.currentData()]))
         for field in (self.email_to, self.smtp_user, self.smtp_from, self.smtp_password, self.smtp_host):
             field.setMaximumWidth(260)
+        from . import noise
+        self.noise_on = QtWidgets.QCheckBox()
+        self.noise_on.setChecked(settings["noise_on"])
+        self.noise_device = QtWidgets.QComboBox()
+        self.noise_device.addItem("Computer's default microphone", "")
+        for device_id, name in noise.inputs():
+            self.noise_device.addItem(name, device_id)
+        self.noise_device.setCurrentIndex(max(0, self.noise_device.findData(settings["noise_device"])))
+        self.noise_device.setMaximumWidth(260)
+        self.noise_range = QtWidgets.QSpinBox()
+        self.noise_range.setRange(3, 40)
+        self.noise_range.setSuffix(" points")
+        self.noise_range.setValue(settings["noise_range"])
+        self.noise_range.setFixedWidth(110)
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2415,6 +2451,13 @@ class SettingsDialog(QtWidgets.QDialog):
                      row("Mail server", self.smtp_host, self.smtp_port),
                      row("Security", self.smtp_security, test_email),
                      spacing=0)
+        room = vbox(label("ROOM NOISE", "section"),
+                    row("Turn the music up when the room gets loud", self.noise_on,
+                        note="A microphone measures how loud the room is (nothing is recorded). When it is busy the "
+                             "music goes up a little, then back down. Put the microphone away from the speakers."),
+                    row("Microphone", self.noise_device),
+                    row("Turn up by at most", self.noise_range, note="Never above the volume limit."),
+                    spacing=0)
         phone = vbox(label("PHONE REMOTE", "section"),
                      row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
                          note="Staff open a web page on a phone or tablet on the same Wi-Fi network. No app to "
@@ -2456,7 +2499,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, talio_box, body, sound, room, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2671,6 +2714,8 @@ class SettingsDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.warning(self, APP_NAME, problem)
                 return
         s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
+        s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
+        s["noise_device"] = self.noise_device.currentData() or ""
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:
             try:

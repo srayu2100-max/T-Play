@@ -153,3 +153,41 @@ def test_announcements_play_on_time_and_not_when_closed(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_room_noise_rules():
+    from tplay import noise
+    assert noise.quiet_level([]) is None and noise.quiet_level(list(range(100))) == 10
+    assert noise.offset_for(-50, -50, 15) == 0                 # as quiet as usual
+    assert noise.offset_for(-40, -50, 15) == 7                 # 10 dB louder: up 7 (3 dB dead zone)
+    assert noise.offset_for(-10, -50, 15) == 15                # never more than the range
+    assert noise.offset_for(None, -50, 15) == 0
+
+
+def test_room_noise_turns_music_up_slowly_and_within_the_limit(qapp, tmp_path):
+    from test_netcontrol import make_window
+    win = make_window(tmp_path, "Bar")
+    try:
+        win.settings["max_volume"] = 75
+        win.apply_limits()
+        win.volume.setValue(70)
+        follower = win.noise
+        follower.max_points = 15
+        for _ in range(50):                                     # a quiet evening
+            follower.feed(-50)
+            follower.decide()
+        assert follower.offset == 0
+        for _ in range(4):                                      # it gets busy: one point every 2 seconds
+            follower.feed(-30)
+            follower.decide()
+        assert follower.offset == 4 and win.player.volume == 74
+        for _ in range(20):
+            follower.feed(-30)
+            follower.decide()
+        assert win.player.volume == 75 and win.volume.value() == 70   # the limit holds; the slider stays
+        follower.stop()
+        assert win.player.volume == 70
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

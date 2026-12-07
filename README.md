@@ -26,6 +26,14 @@ Created by Max (Aitthiphol Kamolsatian).
 - Business setup: the first time T-Play opens it asks for the type of business (Hotel, Business, Retail Shop, Restaurant / Bar, Spa, Fitness & Gym or Other Service, as in the Talio Enterprise Suite), the business name and this location's name. The zone controller then speaks of outlets, stores, venues or clubs, and **Add zone…** suggests fitting zones. Change it in Settings → Business.
 - Automatic configuration backups: a copy of the settings, playlists and schedule every day and before every update, kept for 30 days. Settings → Backup → **Restore a backup…** goes back to one. Updates never touch settings: nobody needs to reinstall or set up again.
 - Settings → Backup: **Export settings…** saves playlists, schedule, operating hours and settings to a file; **Import settings…** loads them, e.g. to set up a new computer quickly.
+- Sound: **even loudness** (loud songs play quieter; each song is measured once), a **volume limit** per zone that staff, phones and remotes cannot pass, **crossfade** between songs (not for live streams), and optional **room-noise volume** (a microphone measures how loud the room is — nothing is recorded — and turns the music up a little when it is busy).
+- **Announcements and jingles** at set times (Weekly schedule → Announcements): the music goes down, the message plays, the music comes back. Not while closed.
+- **Play log**: what played in each zone and when, one CSV file per month (Settings → Playback → Open play log), for checks and music licence reports.
+- **Phone remote**: phones on the same Wi-Fi open a web page (no app). Staff PIN: play, pause, next, volume up to the limit. Manager PIN: also change the music and play announcements. Five wrong PINs lock a phone out for a minute.
+- **LINE and Telegram alerts** as well as e-mail, and a **daily status message** listing every zone.
+- **Talio Enterprise Suite**: each zone can be watched and set up from the Talio web app (play links, playlists, schedule, announcements, volume, commands). T-Play only makes outgoing HTTPS connections; Talio sends the "player offline" e-mail. The API for the Talio module is in [docs/TALIO-API.md](docs/TALIO-API.md).
+- **Legal music** (sidebar → Sources): where a business can get music it may play in public.
+- **Player box**: `packaging/player-box/setup-player-box.sh` turns a small Ubuntu mini PC into a player that logs in and starts playing by itself after power-on, and keeps T-Play up to date.
 - Updates itself: shortly after starting and every 6 hours it checks this repository's Releases. When a newer version is published, it downloads the file for its system, checks its SHA-256 fingerprint, installs it and restarts, and the queue keeps playing. Turn this off in Settings → Updates; About → **Check for updates** checks at once. (The Windows portable zip, and running from code, show a download notice instead.)
 
 ## Get the app
@@ -52,6 +60,19 @@ Options: `--autoplay` starts playing the saved queue at once; `--background` sta
 On Linux, the system needs PulseAudio or PipeWire for sound and the libva library (both standard on Ubuntu, Fedora, Mint and most desktops). If T-Play says its audio engine could not start, on Ubuntu or Debian run `sudo apt install libva2 libva-drm2 libpulse0`.
 
 Settings and the offline cache are kept in `%APPDATA%\T-Play` on Windows, `~/Library/Application Support/T-Play` on macOS, and `~/.config/t-play` on Linux.
+
+## Code signing (optional)
+
+Without signing, Windows says "Windows protected your PC" (More info → Run anyway) and macOS asks you to right-click → Open the first time. To sign every build automatically, add these **repository secrets** on GitHub (Settings → Secrets and variables → Actions); the build signs as soon as they exist:
+
+| Secret | What |
+|---|---|
+| `WINDOWS_CERT_PFX` | The Windows code-signing certificate (.pfx), base64-encoded |
+| `WINDOWS_CERT_PASSWORD` | Its password |
+| `APPLE_CERT_P12` | The "Developer ID Application" certificate (.p12), base64-encoded |
+| `APPLE_CERT_PASSWORD` | Its password |
+| `APPLE_SIGN_ID` | Its name, e.g. `Developer ID Application: Your Company (TEAMID)` |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | The Apple account, team ID and an app-specific password, for notarization |
 
 ## How playback works
 
