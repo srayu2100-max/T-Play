@@ -19,6 +19,7 @@ from PySide6.QtCore import Qt
 from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, LICENCE, SUITE, __version__, autostart, icy, updater, zones
 from . import schedule as sc
 from .cache import Cache, Downloader
+from .settings import PLAN_KEYS
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
                       play_button, set_play_state, style_sheet, text_button)
@@ -651,9 +652,11 @@ class MainWindow(QtWidgets.QMainWindow):
             button.setChecked(page == index)
         if index in (self.PAGE_ALBUMS, self.PAGE_ARTISTS):
             self.refresh_groups()
+        library = self.views.currentIndex() == 0
+        self.zones_page.set_active(index == self.PAGE_ZONES and library, index == self.PAGE_SCHEDULE and library)
         if index == self.PAGE_SCHEDULE:
+            self.schedule_page.remote_plan = None       # read a schedule elsewhere afresh
             self.schedule_page.refresh()
-        self.zones_page.set_active(index == self.PAGE_ZONES and self.views.currentIndex() == 0)
 
     def show_library(self):
         self.views.setCurrentIndex(0)
@@ -983,14 +986,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.save_queue()
         self.rebuild_playlists()
 
-    def load_playlist(self, name):
+    def load_playlist(self, name, show=True):
         tracks = [t for t in (track_from(item) for item in self.saved_playlists().get(name, [])) if t]
         if not tracks:
             return
         self.note_manual()
         self.retry_timer.stop()
         self.queue, self.current, self.on_fallback = tracks, 0, False
-        self.show_page(self.PAGE_SONGS)
+        if show:                        # not when changed from another computer: leave this screen as it is
+            self.show_page(self.PAGE_SONGS)
         self.save_queue()
         self.refresh()
         self.play_index(0)
@@ -1328,8 +1332,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() == QtWidgets.QDialog.Accepted:
+            if getattr(dialog, "imported", False):
+                self.apply_import()
             self.apply_output()
             self.restart_control()
+            self.zones_page.update_watch()
             self.zones_page.refresh()
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
             self.cache.enforce_limit()
@@ -1348,6 +1355,18 @@ class MainWindow(QtWidgets.QMainWindow):
                     button.blockSignals(False)
             self.schedule_downloads()
             self.refresh()
+
+    def apply_import(self):
+        """Use settings just imported from a file: playlists, queue, schedule, volume."""
+        was_playing = self.active and self.player.is_playing()
+        self.queue = [t for t in (track_from(item) for item in self.settings["queue"]) if t]
+        self.current = min(max(0, self.settings["current"]), max(0, len(self.queue) - 1))
+        self.volume.setValue(self.settings["volume"])
+        self.rebuild_playlists()
+        if was_playing and self.queue:
+            self.play_index(self.current)
+        self.reload_schedule()
+        self.statusBar().showMessage("Settings imported.", 10000)
 
     def open_about(self):
         AboutDialog(self).exec()
@@ -1546,7 +1565,7 @@ class MainWindow(QtWidgets.QMainWindow):
         elif action == "play_playlist":
             if str(value) not in self.saved_playlists():
                 raise ValueError("No playlist called %s here." % value)
-            self.load_playlist(str(value))
+            self.load_playlist(str(value), show=False)
         elif action == "play_stream":
             link = str(value or "")
             if "://" not in link:
@@ -1556,9 +1575,28 @@ class MainWindow(QtWidgets.QMainWindow):
             self.retry_timer.stop()
             self.queue, self.current, self.on_fallback = [Track(link, name)], 0, False
             self.play_index(0)
+        elif action == "get_plan":
+            return self.plan_data()
+        elif action == "set_plan":
+            if not isinstance(value, dict):
+                raise ValueError("No schedule sent.")
+            taken = self.settings.update(value, PLAN_KEYS)
+            if not taken:
+                raise ValueError("Nothing in that schedule could be used.")
+            self.save_queue()
+            self.reload_schedule()
+            return self.plan_data()
         else:
             raise ValueError("Unknown command: %s" % action)
         return self.control_status()
+
+    def plan_data(self):
+        """This zone's schedule, with what it can play, for planning it from another computer."""
+        data = {key: self.settings[key] for key in PLAN_KEYS}
+        status = self.control_status()
+        data.update(zone=status["zone"], outlet=status["outlet"], playlists=status["playlists"],
+                    streams=status["streams"], fallback_folder=self.settings["fallback_folder"])
+        return data
 
     def reload_schedule(self):
         """Another window changed this zone's schedule: read it again and act on it."""
@@ -1595,10 +1633,11 @@ class MainWindow(QtWidgets.QMainWindow):
                                                   % updater.current_version())
             return
         self.pending_update = update
-        if self.settings["auto_update"] and updater.install_kind() and not manual:
+        kind = updater.install_kind()
+        if self.settings["auto_update"] and kind and updater.installs_silently(kind) and not manual:
             self.update_now()
             return
-        can_install = bool(updater.install_kind())
+        can_install = bool(kind)
         self.update_text.setText("T-Play %s is available. You have %s." % (update.version, updater.current_version()))
         self.update_action.setText("Update now" if can_install else "Download")
         self.update_bar.show()
@@ -1933,6 +1972,14 @@ class SettingsDialog(QtWidgets.QDialog):
         new_key = text_button("New key")
         new_key.setToolTip("Make a new random key. Then type the same key on your other T-Play computers.")
         new_key.clicked.connect(self.make_key)
+        self.zone_alerts = QtWidgets.QCheckBox()
+        self.zone_alerts.setChecked(settings["zone_alerts"])
+        export = text_button("Export settings…")
+        export.setToolTip("Save playlists, schedule and settings to a file, to back up or set up another computer")
+        export.clicked.connect(self.export_settings)
+        import_button = text_button("Import settings…")
+        import_button.setToolTip("Load playlists, schedule and settings from an exported file")
+        import_button.clicked.connect(self.import_settings)
 
         from .player import Player
         self.output = QtWidgets.QComboBox()
@@ -2001,7 +2048,15 @@ class SettingsDialog(QtWidgets.QDialog):
                        row("Outlet name", self.outlet, note="Zones are grouped by outlet in the zone controller."),
                        row("Network key", self.network_key, new_key,
                            note="Use the same key on every T-Play computer of your business. Keep it private."),
+                       row("Warn me when a zone goes silent", self.zone_alerts,
+                           note="On the computer you control zones from: a warning when a zone has been offline, "
+                                "reconnecting or silent during its schedule for 3 minutes."),
                        spacing=0)
+        backup = vbox(label("BACKUP", "section"),
+                      row("Settings file", export, import_button,
+                          note="Playlists, schedule, operating hours, zone control and other settings. Not the sound "
+                               "output, which belongs to this computer."),
+                      spacing=0)
         updates = vbox(label("UPDATES", "section"),
                        row("Update automatically when a new version is released", self.auto_update,
                            note="T-Play restarts for a few seconds and keeps playing."),
@@ -2012,7 +2067,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(body, sound, zone_box, control, offline, playback, updates, spacing=20,
+        content.setLayout(vbox(body, sound, zone_box, control, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2022,6 +2077,48 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def export_settings(self):
+        import json
+        name = "T-Play settings%s.json" % (" - " + self.zone if self.zone else "")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export settings",
+                                                        os.path.join(os.path.expanduser("~"), name),
+                                                        "T-Play settings (*.json)")
+        if not path:
+            return
+        data = dict(self.settings.export_data(), tplay_settings=1, version=__version__)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not save the file: %s" % error)
+            return
+        QtWidgets.QMessageBox.information(self, APP_NAME, "Settings saved to %s.\n\nThe file holds your network "
+                                          "key: keep it private." % path)
+
+    def import_settings(self):
+        import json
+        from .settings import NOT_EXPORTED
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import settings", os.path.expanduser("~"),
+                                                        "T-Play settings (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or data.get("tplay_settings") != 1:
+                raise ValueError("This is not a T-Play settings file.")
+        except (OSError, ValueError) as error:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not read the file: %s" % error)
+            return
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME, "Replace this computer's playlists, schedule and settings with the ones in the "
+                "file?") != QtWidgets.QMessageBox.Yes:
+            return
+        taken = self.settings.update({k: v for k, v in data.items() if k not in NOT_EXPORTED})
+        self.settings.save()
+        self.imported = bool(taken)
+        QtWidgets.QDialog.accept(self)      # close without saving the form over the imported values
 
     def make_key(self):
         from .netcontrol import new_key
@@ -2067,6 +2164,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["control_on"] = self.control_on.isChecked()
         s["network_key"] = key
         s["outlet_name"] = self.outlet.text().strip()
+        s["zone_alerts"] = self.zone_alerts.isChecked()
         s["audio_output"] = self.output.currentData() or ""
         s["audio_output_name"] = self.output.currentText().replace(" (default)", "").replace(
             " (not connected)", "") if s["audio_output"] else ""

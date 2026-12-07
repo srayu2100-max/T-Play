@@ -243,3 +243,131 @@ def test_controller_page_explains_the_network_key(qapp, tmp_path):
     finally:
         win.quitting = True
         win.close()
+
+
+def test_settings_checks_and_export(tmp_path):
+    from tplay.settings import NOT_EXPORTED, accepts
+    assert accepts("volume", 40) and not accepts("volume", "loud") and not accepts("volume", True)
+    assert accepts("schedule_on", False) and not accepts("schedule_on", 1) and not accepts("nope", 1)
+    settings = Settings(str(tmp_path))
+    assert settings.update({"volume": 33, "repeat": "yes", "bogus": 1, "audio_output": "x"},
+                           keys=None) == ["volume", "audio_output"]
+    data = settings.export_data()
+    assert data["volume"] == 33 and not any(key in data for key in NOT_EXPORTED)
+
+
+def test_schedule_can_be_read_and_changed_from_elsewhere(qapp, tmp_path):
+    win = make_window(tmp_path, "Spa")
+    try:
+        address = "127.0.0.1:%d" % win.control.port
+        plan = in_background(lambda: netcontrol.command(address, "TEST-KEY", "get_plan"))
+        assert plan["zone"] == "Spa" and plan["playlists"] == ["Evening lounge"] and plan["schedule"] == []
+        item = {"id": 1, "kind": "playlist", "source": "Evening lounge", "name": "Evening lounge",
+                "days": [0, 1, 2, 3, 4, 5, 6], "date": "", "start": "18:00", "end": "23:00", "volume": 40,
+                "shuffle": False}
+        plan = in_background(lambda: netcontrol.command(address, "TEST-KEY", "set_plan",
+                                                        {"schedule": [item], "use_hours": True, "volume": 1}))
+        assert plan["schedule"][0]["start"] == "18:00" and plan["use_hours"] is True
+        assert win.settings["schedule"][0]["name"] == "Evening lounge" and win.settings["volume"] != 1  # only plan keys
+        assert Settings(win.settings.directory)["use_hours"] is True                                  # saved
+        with pytest.raises(Exception):
+            in_background(lambda: netcontrol.command(address, "TEST-KEY", "set_plan", {"use_hours": "yes"}))
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_schedule_page_plans_and_copies_to_another_outlet(qapp, tmp_path, monkeypatch):
+    from tplay import schedule_ui
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok))
+    spa = make_window(tmp_path, "Spa", playlists={"Spa calm": []})
+    lobby = make_window(tmp_path, "Lobby")
+    try:
+        spa.settings["outlet_name"] = "City outlet"
+        lobby.show()
+        spa_address = "127.0.0.1:%d" % spa.control.port
+        lobby.settings["remote_outlets"] = [spa_address]
+        lobby.show_page(lobby.PAGE_SCHEDULE)
+        page = lobby.schedule_page
+        assert wait_until(lambda: page.zone_pick.findData("@" + spa_address) >= 0)
+        assert "Spa · City outlet" in [page.zone_pick.itemText(i) for i in range(page.zone_pick.count())]
+
+        page.choose_zone("@" + spa_address)                   # plan the Spa, at another outlet
+        assert page.plan_settings()["zone"] == "Spa" and "Spa" in page.subtitle.text()
+        page.set_automatic(False)
+        assert spa.settings["schedule_on"] is False
+        dialog = schedule_ui.ScheduleItemDialog(lobby, page.plan_settings(), [], None)
+        assert [dialog.playlist.itemText(i) for i in range(dialog.playlist.count())] == ["Spa calm"]
+        dialog.close()
+
+        # Copy the lobby's schedule to the Spa.
+        page.choose_zone(lobby.zone)
+        lobby.settings["schedule"] = [{"id": 7, "kind": "stream", "source": "http://radio.example/s", "name": "Radio",
+                                       "days": [0], "date": "", "start": "08:00", "end": "12:00", "volume": None,
+                                       "shuffle": False}]
+        monkeypatch.setattr(schedule_ui.CopyScheduleDialog, "exec", lambda self: QtWidgets.QDialog.Accepted)
+        monkeypatch.setattr(schedule_ui.CopyScheduleDialog, "chosen", lambda self: ["@" + spa_address])
+        page.copy_schedule()
+        assert spa.settings["schedule"][0]["name"] == "Radio" and spa.settings["schedule_on"] is True
+    finally:
+        for win in (spa, lobby):
+            win.quitting = True
+            if win.control:
+                win.control.close()
+            win.close()
+
+
+def test_silent_zone_warning(qapp, tmp_path):
+    win = make_window(tmp_path, "Office")
+    try:
+        page = win.zones_page
+        page.ALERT_AFTER = 0
+        address = "10.0.0.9:47810"
+        page.zones[address] = {"status": None, "error": "", "seen": 0, "remote": True}
+        page.on_answer(address, None, "timed out")
+        assert page.alert_box.isVisibleTo(page) and "not connected" in page.alert_text.text()
+        playing = {"zone": "Bar", "outlet": "Riverside", "state": "playing", "schedule": "By schedule · until 23:00"}
+        page.on_answer(address, playing, "")
+        assert not page.alert_box.isVisibleTo(page) and "playing again" in win.statusBar().currentMessage()
+        page.on_answer(address, dict(playing, state="paused"), "")
+        assert "should be playing" in page.alert_text.text() and "Bar (Riverside)" in page.alert_text.text()
+        page.on_answer(address, dict(playing, state="paused", schedule="Closed"), "")   # closed: no warning
+        assert not page.alert_box.isVisibleTo(page)
+        win.settings["zone_alerts"] = False
+        page.on_answer(address, None, "timed out")
+        assert not page.alert_box.isVisibleTo(page)
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_export_and_import_settings(qapp, tmp_path, monkeypatch):
+    from tplay.ui import SettingsDialog
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
+    win = make_window(tmp_path, "Lobby")
+    other = make_window(tmp_path, "New")
+    try:
+        win.settings["volume"] = 42
+        win.settings["audio_output"] = "usb-1"
+        target = str(tmp_path / "backup.json")
+        monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (target, "")))
+        SettingsDialog(win.settings, win).export_settings()
+        monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (target, "")))
+        other.settings["playlists"] = {}
+        dialog = SettingsDialog(other.settings, other)
+        monkeypatch.setattr(dialog, "exec", lambda: (dialog.import_settings(), dialog.result())[1])
+        monkeypatch.setattr(SettingsDialog, "__new__", lambda cls, *a, **k: dialog)
+        monkeypatch.setattr("tplay.ui.SettingsDialog", lambda *a, **k: dialog)
+        other.open_settings()
+        assert other.settings["volume"] == 42 and other.volume.value() == 42
+        assert "Evening lounge" in other.settings["playlists"] and other.settings["audio_output"] == ""
+        assert Settings(other.settings.directory)["volume"] == 42
+    finally:
+        for w in (win, other):
+            w.quitting = True
+            if w.control:
+                w.control.close()
+            w.close()

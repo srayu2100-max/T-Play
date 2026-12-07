@@ -21,6 +21,9 @@ Created by Max (Aitthiphol Kamolsatian).
 - Chooses which speakers or sound card to play through (Settings → Sound output).
 - Runs several zones on one computer: Settings → **Add zone…** opens a separate T-Play window for, say, Lobby or Spa, each with its own queue, volume, sound output and "open when I log in". With one USB sound adapter per zone, one computer can feed several zones. (`--zone NAME` on the command line does the same.) When T-Play updates itself, every zone that was running starts again.
 - Zone controller for several outlets: every T-Play computer that plays music can be controlled from another one. In Settings → **Zone control**, turn on "Allow other T-Play computers to control this one", give the outlet a name (e.g. Main hotel) and use the same **network key** on every computer. The **Zone controller** page then shows each zone as a card, grouped by outlet: what plays, its schedule, play/pause, previous/next, change music, mute and volume, plus Pause all / Play all. Zones on the same network appear by themselves; outlets in other buildings are added by address over a VPN. T-Play uses TCP ports 47810–47909 and UDP port 47800, so allow T-Play when the firewall asks.
+- Plan and copy schedules across outlets: on the Weekly schedule page, "Planning for" also lists the zones the zone controller knows, at any outlet, so one computer can plan every outlet. **Copy to other zones** gives other zones the same schedule and operating hours (playlists are matched by name).
+- Warns you when a zone goes silent: the computer you control zones from shows a red warning and a desktop pop-up when a zone has been offline, reconnecting, or silent during its schedule for 3 minutes (Settings → Zone control).
+- Settings → Backup: **Export settings…** saves playlists, schedule, operating hours and settings to a file; **Import settings…** loads them, e.g. to set up a new computer quickly.
 - Updates itself: shortly after starting and every 6 hours it checks this repository's Releases. When a newer version is published, it downloads the file for its system, checks its SHA-256 fingerprint, installs it and restarts, and the queue keeps playing. Turn this off in Settings → Updates; About → **Check for updates** checks at once. (The Windows portable zip, and running from code, show a download notice instead.)
 
 ## Get the app
@@ -31,7 +34,9 @@ Every change pushed to `main` is tested and built on Windows, macOS and Linux. T
 |---|---|---|
 | Windows 10 / 11 (64-bit) | `T-Play-Windows-Setup.exe` | Double-click it and follow the steps. T-Play is added to the Start menu (and the desktop if you tick that box), and can be removed in **Settings → Apps**. If SmartScreen warns, choose **More info → Run anyway**. No administrator needed. `T-Play-Windows-Portable.zip` is the same app without installing. |
 | macOS 12 or newer, Apple Silicon (M1 or later) | `T-Play-macOS.dmg` | Double-click the DMG and drag **T-Play** onto **Applications**. The first time you open it, macOS blocks it because it is not signed by Apple: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to T-Play. |
-| Linux (64-bit) | `T-Play-Linux.tar.gz` | Extract, then run `./T-Play` in the folder. Run `./install-linux.sh` once to add it to your applications menu. |
+| Linux (64-bit), easiest | `T-Play-Linux-x86_64.AppImage` | Make it runnable (right-click → Properties → "Allow executing", or `chmod +x`), then double-click. Updates itself. |
+| Ubuntu / Debian | `T-Play-Linux-amd64.deb` | Double-click, or `sudo apt install ./T-Play-Linux-amd64.deb`. Adds T-Play to the menu. New versions ask for the computer's password to install. |
+| Linux (64-bit), folder | `T-Play-Linux.tar.gz` | Extract, then run `./T-Play` in the folder. Run `./install-linux.sh` once to add it to your applications menu. Updates itself. |
 
 **From the code** (any of the three systems): install [Python 3.10 or newer](https://www.python.org/downloads/), then in a terminal inside this folder:
 

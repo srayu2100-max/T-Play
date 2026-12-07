@@ -8,7 +8,8 @@ from PySide6.QtCore import Qt
 
 from . import schedule as sc
 from . import zones
-from .settings import Settings
+from . import netcontrol
+from .settings import PLAN_KEYS, Settings
 from .widgets import ACCENT, BAR, BG, FIELD_LINE, LINE, MUTED, PANEL, SOFT, TEXT, app_font, label, \
     style_sheet, text_button
 
@@ -265,7 +266,8 @@ class SchedulePage(QtWidgets.QWidget):
         super().__init__()
         self.main = main
         self.selected_day = main.clock().weekday()
-        self.plan_zone = main.zone
+        self.plan_zone = main.zone      # a zone name on this computer, or "@address" for a zone elsewhere
+        self.remote_plan = None         # the schedule fetched from that zone elsewhere
         self.setStyleSheet(SCHEDULE_STYLE)
 
         self.subtitle = label("", "muted", word_wrap=True)
@@ -288,8 +290,11 @@ class SchedulePage(QtWidgets.QWidget):
             top.setAlignment(w, Qt.AlignBottom)
 
         self.zone_only = label("", "appname")
-        planning = panel(hbox(label("Planning for", "soft"), self.zone_pick, self.zone_only, None, self.auto,
-                              spacing=12, margins=(16, 8, 16, 8)))
+        self.copy_button = text_button("Copy to other zones")
+        self.copy_button.setToolTip("Give other zones, here or at other outlets, this same schedule")
+        self.copy_button.clicked.connect(self.copy_schedule)
+        planning = panel(hbox(label("Planning for", "soft"), self.zone_pick, self.zone_only, None, self.copy_button,
+                              self.auto, spacing=12, margins=(16, 8, 16, 8)))
 
         self.now_card, self.now_text = self._card("Playing now by schedule")
         self.next_card, self.next_text = self._card("Next")
@@ -370,48 +375,142 @@ class SchedulePage(QtWidgets.QWidget):
 
     # ---- which zone's schedule ------------------------------------------------
 
+    def local_settings(self, zone):
+        return self.main.settings if zone == self.main.zone else Settings(zones.zone_dir(zone))
+
+    def after_local_save(self, zone):
+        if zone == self.main.zone:
+            self.main.run_schedule(force=True)
+        else:
+            zones.send(zones.zone_dir(zone), "reload")   # that zone's window picks up the change
+
+    def remote_zones(self):
+        """[(address, label)] of zones at other places that the zone controller knows and that answer."""
+        page = getattr(self.main, "zones_page", None)
+        if page is None:
+            return []
+        found = []
+        for address, entry in page.zones.items():
+            status = entry.get("status")
+            if status and not page.is_self(address):
+                found.append((address, "%s · %s" % (status.get("zone") or address, page.outlet_of(address))))
+        return sorted(found, key=lambda pair: pair[1].lower())
+
+    def plan_name(self, zone=None):
+        zone = self.plan_zone if zone is None else zone
+        if zone.startswith("@"):
+            return dict(self.remote_zones()).get(zone[1:]) or (self.remote_plan or {}).get("zone") or zone[1:]
+        return zone or "Main window"
+
+    def fetch_remote(self, address):
+        key = self.main.settings["network_key"]
+        data = netcontrol.call_waiting(lambda: netcontrol.command(address, key, "get_plan"))
+        return RemotePlan(self, address, data)
+
     def plan_settings(self):
-        """The settings being planned: this window's, or another zone's on this computer."""
-        if self.plan_zone == self.main.zone:
-            return self.main.settings
-        return Settings(zones.zone_dir(self.plan_zone))
+        """The settings being planned: this window's, another zone's on this computer, or one elsewhere."""
+        if self.plan_zone.startswith("@"):
+            if self.remote_plan is None:
+                self.remote_plan = self.fetch_remote(self.plan_zone[1:])
+            return self.remote_plan
+        return self.local_settings(self.plan_zone)
 
     def choose_zone(self, zone):
         self.plan_zone = zone
+        self.remote_plan = None
         self.refresh()
 
     def save_plan(self, settings):
-        settings.save()
-        if self.plan_zone == self.main.zone:
-            self.main.run_schedule(force=True)
+        if getattr(settings, "remote", False):
+            try:
+                settings.save()
+            except Exception as error:
+                QtWidgets.QMessageBox.warning(self, "Schedule", "The schedule could not be saved at %s: %s"
+                                              % (self.plan_name(), error))
+            self.remote_plan = None
         else:
-            zones.send(zones.zone_dir(self.plan_zone), "reload")   # that zone's window picks up the change
+            settings.save()
+            self.after_local_save(self.plan_zone)
         self.refresh()
+
+    def copy_schedule(self):
+        try:
+            source = self.plan_settings()
+        except Exception:
+            return
+        targets = [(zone, zone or "Main window") for zone in self.local_zones() if zone != self.plan_zone]
+        targets += [("@" + address, name) for address, name in self.remote_zones() if "@" + address != self.plan_zone]
+        dialog = CopyScheduleDialog(self.plan_name(), targets, self)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        data = {key: source[key] for key in PLAN_KEYS}
+        failed = []
+        for zone in dialog.chosen():
+            try:
+                if zone.startswith("@"):
+                    key = self.main.settings["network_key"]
+                    netcontrol.call_waiting(lambda a=zone[1:]: netcontrol.command(a, key, "set_plan", data))
+                else:
+                    settings = self.local_settings(zone)
+                    settings.update(data, PLAN_KEYS)
+                    settings.save()
+                    self.after_local_save(zone)
+            except Exception as error:
+                failed.append("%s: %s" % (dict(targets).get(zone, zone), error))
+        if failed:
+            QtWidgets.QMessageBox.warning(self, "Copy schedule", "Not copied to:\n" + "\n".join(failed))
+        elif dialog.chosen():
+            self.main.statusBar().showMessage("Schedule copied to %d %s." % (
+                len(dialog.chosen()), "zone" if len(dialog.chosen()) == 1 else "zones"), 10000)
+
+    def local_zones(self):
+        others = [""] + zones.list_zones()
+        if self.main.zone and self.main.zone not in others:
+            others.append(self.main.zone)
+        return others
 
     # ---- refresh -------------------------------------------------------------
 
-    def refresh(self):
+    def refresh_picker(self):
         main = self.main
-        others = [""] + zones.list_zones()
-        if main.zone and main.zone not in others:
-            others.append(main.zone)
+        entries = [(zone, (zone or "Main window") + (" (this window)" if zone == main.zone else ""))
+                   for zone in self.local_zones()]
+        remote = self.remote_zones()
+        entries += [("@" + address, name) for address, name in remote]
+        if self.plan_zone.startswith("@") and self.plan_zone not in [z for z, _ in entries]:
+            entries.append((self.plan_zone, self.plan_name()))
+        current = [(self.zone_pick.itemData(i), self.zone_pick.itemText(i)) for i in range(self.zone_pick.count())]
+        if current != entries:
+            self.zone_pick.blockSignals(True)
+            self.zone_pick.clear()
+            for zone, name in entries:
+                self.zone_pick.addItem(name, zone)
+            self.zone_pick.blockSignals(False)
         self.zone_pick.blockSignals(True)
-        self.zone_pick.clear()
-        for zone in others:
-            self.zone_pick.addItem((zone or "Main window") + (" (this window)" if zone == main.zone else ""), zone)
         self.zone_pick.setCurrentIndex(max(0, self.zone_pick.findData(self.plan_zone)))
         self.zone_pick.blockSignals(False)
-        self.zone_pick.setVisible(len(others) > 1)
-        self.zone_only.setText(self.plan_zone or "Main window")
-        self.zone_only.setVisible(len(others) <= 1)
+        self.zone_pick.setVisible(len(entries) > 1)
+        self.zone_only.setText(self.plan_name())
+        self.zone_only.setVisible(len(entries) <= 1)
+        self.copy_button.setVisible(len(entries) > 1)
 
-        settings = self.plan_settings()
+    def refresh(self):
+        main = self.main
+        try:
+            settings = self.plan_settings()
+        except Exception as error:
+            name = self.plan_name()
+            self.plan_zone, self.remote_plan = main.zone, None
+            self.refresh_picker()
+            QtWidgets.QMessageBox.warning(self, "Schedule", "The schedule of %s could not be opened: %s" % (name, error))
+            settings = self.plan_settings()
+        self.refresh_picker()
         items = sc.clean_items(settings["schedule"])
         use_hours = settings["use_hours"]
         hours = sc.clean_hours(settings["hours"])
         now = main.clock()
         self.subtitle.setText("Planning for %s. Music changes by itself at these times, every week."
-                              % (self.plan_zone or "the main window"))
+                              % (self.plan_name() if self.plan_zone else "the main window"))
         self.auto.blockSignals(True)
         self.auto.setChecked(settings["schedule_on"])
         self.auto.blockSignals(False)
@@ -553,7 +652,8 @@ class ScheduleItemDialog(QtWidgets.QDialog):
         self.kind_group.idClicked.connect(lambda _i: self.update_form())
         self.playlist = QtWidgets.QComboBox()
         self.playlist.setAccessibleName("Playlist")
-        names = sorted(main.saved_playlists(), key=str.lower) if hasattr(main, "saved_playlists") else []
+        names = sorted((n for n in settings["playlists"] if isinstance(n, str)), key=str.lower)
+        self.remote = getattr(settings, "remote", False)
         for name in names:
             self.playlist.addItem(name, name)
         if not names:
@@ -562,14 +662,20 @@ class ScheduleItemDialog(QtWidgets.QDialog):
         self.stream.setEditable(True)
         self.stream.setAccessibleName("Stream link")
         self.stream.lineEdit().setPlaceholderText("https://… or udp://@:1234")
-        for track in getattr(main, "queue", []):
-            if main.is_live(track) and self.stream.findData(track.source) < 0:
-                self.stream.addItem("%s  —  %s" % (track.title, track.source), track.source)
+        streams = [] if self.remote else [(t.source, t.title) for t in getattr(main, "queue", []) if main.is_live(t)]
+        if self.remote:
+            streams = [(url, name) for url, name in settings["streams"]]
+        for source, title in streams:
+            if self.stream.findData(source) < 0:
+                self.stream.addItem("%s  —  %s" % (title or source, source), source)
         self.stream.setCurrentIndex(-1)
         self.folder = QtWidgets.QLineEdit()
         self.folder.setPlaceholderText("Choose a folder of music")
         browse = text_button("Browse")
         browse.clicked.connect(self.browse)
+        browse.setVisible(not self.remote)      # the folder is on the other computer: type its path
+        if self.remote:
+            self.folder.setPlaceholderText("Folder path on that computer")
         self.folder_row = QtWidgets.QWidget()
         self.folder_row.setObjectName("transparent")
         self.folder_row.setLayout(hbox(self.folder, browse))
@@ -823,3 +929,57 @@ class OperatingHoursDialog(QtWidgets.QDialog):
                                              if is_open.isChecked() else None)
                                   for day, (is_open, start, end, _closed) in enumerate(self.rows)}
         self.settings["closed_mode"] = "quiet" if self.quiet.isChecked() else "silent"
+
+
+class RemotePlan(dict):
+    """The schedule of a zone at another computer, as fetched over the network. save() sends it back."""
+
+    remote = True
+
+    def __init__(self, page, address, data):
+        super().__init__(data)
+        self.page, self.address = page, address
+
+    def save(self):
+        key = self.page.main.settings["network_key"]
+        data = {name: self[name] for name in PLAN_KEYS}
+        answer = netcontrol.call_waiting(lambda: netcontrol.command(self.address, key, "set_plan", data))
+        self.update(answer)
+
+
+class CopyScheduleDialog(QtWidgets.QDialog):
+    """Pick the zones that get a copy of a schedule."""
+
+    def __init__(self, source_name, targets, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Copy schedule")
+        self.setStyleSheet(style_sheet() + SCHEDULE_STYLE)
+        self.setFont(app_font())
+        self.setMinimumWidth(460)
+        self.boxes = []
+        rows = []
+        for zone, name in targets:
+            box = QtWidgets.QCheckBox(name.replace("&", "&&"))     # show "&" as it is, not as a shortcut
+            box.setProperty("zone", zone)
+            self.boxes.append(box)
+            rows.append(box)
+        intro = label("Give these zones the same schedule and operating hours as %s. Their own schedule is "
+                      "replaced." % source_name, "soft", word_wrap=True)
+        note = label("Playlists are found by name: make sure each zone has playlists with the same names. "
+                     "Folders must exist at the same place on each computer.", "muted", word_wrap=True)
+        note.setStyleSheet("font-size: 12px;")
+        empty = label("There are no other zones yet. Add zones in Settings, or turn on zone control at your "
+                      "other outlets so they appear in the zone controller.", "muted", word_wrap=True)
+        empty.setVisible(not targets)
+        self.ok = text_button("Copy", primary=True)
+        self.ok.clicked.connect(self.accept)
+        self.ok.setEnabled(False)
+        cancel = text_button("Cancel")
+        cancel.clicked.connect(self.reject)
+        for box in self.boxes:
+            box.toggled.connect(lambda _on: self.ok.setEnabled(bool(self.chosen())))
+        self.setLayout(vbox(label("Copy schedule", "heading"), intro, *rows, empty, note,
+                            hbox(None, cancel, self.ok, spacing=10), spacing=12, margins=(24, 24, 24, 24)))
+
+    def chosen(self):
+        return [box.property("zone") for box in self.boxes if box.isChecked()]

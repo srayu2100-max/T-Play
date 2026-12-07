@@ -265,6 +265,85 @@ jobs:
           /tmp/old/T-Play/T-Play --smoke-test
           echo "::notice title=Auto-update (Linux)::Downloaded the release archive, replaced the T-Play folder, new app plays"
 
+      - name: Package .deb and AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -e
+          version=$(python -c "import tplay; print(tplay.__version__)")
+          # Debian/Ubuntu package: the app in /opt/t-play, a menu entry, and "t-play" on the command line.
+          pkg=$RUNNER_TEMP/deb
+          mkdir -p $pkg/DEBIAN $pkg/opt $pkg/usr/bin $pkg/usr/share/applications $pkg/usr/share/icons/hicolor/256x256/apps
+          cp -r dist/T-Play $pkg/opt/t-play
+          ln -s /opt/t-play/T-Play $pkg/usr/bin/t-play
+          sed 's|^Exec=.*|Exec=/opt/t-play/T-Play|' packaging/t-play.desktop > $pkg/usr/share/applications/t-play.desktop
+          cp assets/icon.png $pkg/usr/share/icons/hicolor/256x256/apps/t-play.png
+          size=$(du -sk $pkg/opt | cut -f1)
+          cat > $pkg/DEBIAN/control <<EOF
+          Package: t-play
+          Version: $version
+          Architecture: amd64
+          Maintainer: Max (Aitthiphol Kamolsatian) <srayu2100@gmail.com>
+          Installed-Size: $size
+          Depends: libegl1, libgl1, libxkbcommon0, libdbus-1-3, libfontconfig1
+          Recommends: libxcb-cursor0, libpulse0, libva2, libva-drm2
+          Section: sound
+          Priority: optional
+          Homepage: https://github.com/srayu2100-max/T-Play
+          Description: T-Play music player for hotels and venues
+           Plays music all day, online or offline, with schedules and zones.
+           Part of the Talio Enterprise Suite.
+          EOF
+          sed -i 's/^          //' $pkg/DEBIAN/control
+          dpkg-deb --build --root-owner-group $pkg T-Play-Linux-amd64.deb
+          # AppImage: one file that runs on most Linux systems, no installing.
+          app=$RUNNER_TEMP/AppDir
+          mkdir -p $app/usr/bin
+          cp -r dist/T-Play/. $app/usr/bin/
+          cp assets/icon.png $app/t-play.png
+          cp packaging/t-play.desktop $app/t-play.desktop
+          printf '#!/bin/sh\nhere="$(dirname "$(readlink -f "$0")")"\nexec "$here/usr/bin/T-Play" "$@"\n' > $app/AppRun
+          chmod +x $app/AppRun
+          curl -fsSL --retry 3 -o $RUNNER_TEMP/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x $RUNNER_TEMP/appimagetool
+          ARCH=x86_64 $RUNNER_TEMP/appimagetool --appimage-extract-and-run $app T-Play-Linux-x86_64.AppImage
+          ls -l T-Play-Linux-*
+      - name: Check the .deb installs and plays (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -e
+          sudo apt-get install -y ./T-Play-Linux-amd64.deb
+          test -x /opt/t-play/T-Play && test -L /usr/bin/t-play && test -f /usr/share/applications/t-play.desktop
+          QT_QPA_PLATFORM=offscreen t-play --smoke-test
+          sudo apt-get remove -y t-play
+          test ! -e /opt/t-play/T-Play
+          echo "::notice title=.deb (Linux)::Installs to /opt/t-play, plays, removes cleanly"
+      - name: Check the AppImage plays and updates itself (Linux)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QT_QPA_PLATFORM: offscreen
+          TPLAY_UPDATE_API: http://127.0.0.1:8766/release.json
+          TPLAY_PRETEND_VERSION: "0.0.1"
+          TPLAY_NO_RELAUNCH: "1"
+        run: |
+          set -e
+          mkdir -p /tmp/img feed2
+          cp T-Play-Linux-x86_64.AppImage /tmp/img/T-Play.AppImage
+          printf 'OLD' >> /tmp/img/T-Play.AppImage          # still runs; lets us see it was replaced
+          old=$(sha256sum /tmp/img/T-Play.AppImage | cut -c1-64)
+          /tmp/img/T-Play.AppImage --smoke-test
+          export TPLAY_HOME=$(mktemp -d)
+          cp T-Play-Linux-x86_64.AppImage feed2/
+          python packaging/fake_release.py feed2/T-Play-Linux-x86_64.AppImage 8766 &
+          sleep 2
+          /tmp/img/T-Play.AppImage --update-now
+          for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
+          cat "$TPLAY_HOME/update.log"
+          grep -q installed "$TPLAY_HOME/update.log"
+          test "$(sha256sum /tmp/img/T-Play.AppImage | cut -c1-64)" != "$old"
+          /tmp/img/T-Play.AppImage --smoke-test
+          echo "::notice title=AppImage (Linux)::Runs, downloads the new AppImage, replaces itself, new one plays"
+
       - uses: actions/upload-artifact@v7
         with:
           name: T-Play-${{ runner.os }}

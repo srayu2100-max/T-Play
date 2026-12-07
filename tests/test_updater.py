@@ -129,3 +129,34 @@ def test_linux_helper_replaces_the_folder(tmp_path):
     assert subprocess.run([str(installed / "T-Play")], capture_output=True, text=True).stdout.strip() == "new"
     assert not (installed / "OLD_FILE").exists()
     assert sorted(os.listdir(tmp_path / "apps")) == ["T-Play"]   # no leftovers
+
+
+def test_linux_package_kinds(tmp_path, monkeypatch):
+    image = tmp_path / "T-Play.AppImage"
+    image.write_bytes(b"old")
+    monkeypatch.setenv("APPIMAGE", str(image))
+    assert updater.install_kind("/tmp/.mount_x/T-Play", "linux", frozen=True) == "appimage"
+    monkeypatch.delenv("APPIMAGE")
+    assert updater.install_kind("/opt/t-play/T-Play", "linux", frozen=True) in ("deb", "folder")
+    assert updater.asset_name("linux", "appimage") == "T-Play-Linux-x86_64.AppImage"
+    assert updater.asset_name("linux", "deb") == "T-Play-Linux-amd64.deb"
+    assert updater.asset_name("linux") == "T-Play-Linux.tar.gz"
+    assert not updater.installs_silently("deb") and updater.installs_silently("appimage")
+    release = {"tag_name": "v99.0", "assets": [
+        {"name": n, "browser_download_url": "https://github.com/x/" + n, "size": 1}
+        for n in ("T-Play-Linux.tar.gz", "T-Play-Linux-x86_64.AppImage", "T-Play-Linux-amd64.deb")]}
+    assert updater.check(release, "linux", "appimage").name == "T-Play-Linux-x86_64.AppImage"
+    assert updater.check(release, "linux", "deb").name == "T-Play-Linux-amd64.deb"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell helper")
+def test_appimage_helper_replaces_the_file(tmp_path):
+    import subprocess
+    target, new = tmp_path / "T-Play.AppImage", tmp_path / "download.AppImage"
+    target.write_bytes(b"old")
+    new.write_bytes(b"new")
+    helper = tmp_path / "update.sh"
+    helper.write_text(updater.APPIMAGE_HELPER)
+    out = subprocess.run(["/bin/sh", str(helper), "999999", str(new), str(target), "0"], capture_output=True,
+                         text=True, timeout=30).stdout
+    assert "installed" in out and target.read_bytes() == b"new" and os.access(str(target), os.X_OK)

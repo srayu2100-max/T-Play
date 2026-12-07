@@ -209,3 +209,32 @@ def command(address, key, action, value=None, timeout=4.0):
 
 def info_line(version=__version__):
     return {"version": version}
+
+
+def call_waiting(func, timeout=10.0):
+    """Run func (a network request) on another thread, keeping this window responsive until it answers.
+
+    Needed because a zone in this same program answers on this thread (see Bridge)."""
+    box = []
+
+    def work():
+        try:
+            box.append((True, func()))
+        except Exception as error:
+            box.append((False, error))
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    loop = QtCore.QEventLoop()
+    timer = QtCore.QTimer()
+    timer.timeout.connect(lambda: loop.quit() if box or not thread.is_alive() else None)
+    timer.start(15)
+    deadline = QtCore.QDeadlineTimer(int(timeout * 1000))
+    while not box and not deadline.hasExpired():
+        loop.exec()
+    timer.stop()
+    if not box:
+        raise TimeoutError("No answer in time.")
+    ok, value = box[0]
+    if not ok:
+        raise value
+    return value

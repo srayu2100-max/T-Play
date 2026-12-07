@@ -141,11 +141,21 @@ def main(folder):
                                "error": "" if status else "timed out",
                                "outlet": "Riverside bar" if not status else status["outlet"]}
     page.names["10.8.1.9:47810"] = "Riverside bar"
+    page.zones["10.8.1.9:47810"].update(problem="is not connected", alerted=True,
+                                        since=dt.datetime(2026, 12, 7, 14, 21).timestamp())
+    page.update_alert_box()
     window.show_page(window.PAGE_ZONES)
     shot(window, "13-zone-controller")
     page.choose_outlet("Main hotel")
     shot(window, "14-zone-controller-outlet")
     page.choose_outlet("\x00all")
+    from tplay.schedule_ui import CopyScheduleDialog
+    copy = CopyScheduleDialog("Main window", [("Spa", "Spa"), ("@192.168.1.20:47811", "La Brasserie & Pool · Main hotel"),
+                                              ("@10.8.0.5:47810", "Café · City outlet")], window)
+    copy.boxes[1].setChecked(True)
+    copy.show()
+    shot(copy, "16-copy-schedule")
+    copy.close()
     window.show_page(window.PAGE_SONGS)
     window.resize(960, 600)
     window.show_page(window.PAGE_ZONES)

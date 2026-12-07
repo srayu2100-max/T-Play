@@ -27,6 +27,7 @@ DEFAULTS = {
     "network_key": "",            # the same key on every T-Play computer of the business
     "outlet_name": "",            # e.g. "Main hotel"; zones are grouped by outlet in the zone controller
     "remote_outlets": [],         # zone addresses typed in by hand ("10.8.0.5:47810"), e.g. over a VPN
+    "zone_alerts": True,          # warn on the zone controller computer when a zone goes silent or offline
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,
@@ -44,6 +45,18 @@ def config_dir():
     if sys.platform == "darwin":
         return os.path.join(home, "Library", "Application Support", "T-Play")
     return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config")), "t-play")
+
+
+# What makes up a zone's schedule: planned from another computer and copied between zones.
+PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode")
+# Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
+NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login")
+
+
+def accepts(key, value):
+    """True if value can be stored under key (known key, right kind of value)."""
+    return key in DEFAULTS and isinstance(value, type(DEFAULTS[key])) and \
+        not (isinstance(value, bool) != isinstance(DEFAULTS[key], bool))
 
 
 class Settings:
@@ -78,6 +91,18 @@ class Settings:
         if key not in DEFAULTS:
             raise KeyError(key)
         self.data[key] = value
+
+    def update(self, values, keys=None):
+        """Take the values that fit (only keys, if given). Returns the keys taken."""
+        taken = []
+        for key, value in (values or {}).items():
+            if (keys is None or key in keys) and accepts(key, value):
+                self.data[key] = value
+                taken.append(key)
+        return taken
+
+    def export_data(self):
+        return {key: value for key, value in self.data.items() if key not in NOT_EXPORTED}
 
     @property
     def cache_dir(self):

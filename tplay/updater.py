@@ -68,18 +68,31 @@ def parse_version(text):
     return tuple(numbers)
 
 
-def asset_name(platform=None):
+LINUX_ASSETS = {"appimage": "T-Play-Linux-x86_64.AppImage", "deb": "T-Play-Linux-amd64.deb",
+                "folder": "T-Play-Linux.tar.gz"}
+DEB_FOLDER = "/opt/t-play"
+DEB_RECORD = "/var/lib/dpkg/info/t-play.list"
+
+
+def asset_name(platform=None, kind=None):
+    """The release file this copy updates from (on Linux it depends on how T-Play was installed)."""
     platform = platform or sys.platform
     if platform.startswith("win"):
         return "T-Play-Windows-Setup.exe"
     if platform == "darwin":
         return "T-Play-macOS.dmg"
-    return "T-Play-Linux.tar.gz"
+    return LINUX_ASSETS.get(kind, LINUX_ASSETS["folder"])
+
+
+def installs_silently(kind):
+    """False when installing needs someone to type the computer's password (the .deb package)."""
+    return kind != "deb"
 
 
 def install_kind(executable=None, platform=None, frozen=None):
-    """How this copy was installed: "setup" (Windows installer), "app" (macOS .app), "folder" (Linux),
-    or None when it cannot replace itself (run from code, or the Windows portable zip)."""
+    """How this copy was installed: "setup" (Windows installer), "app" (macOS .app), on Linux "appimage",
+    "deb" (package in /opt/t-play) or "folder" (archive), or None when it cannot replace itself (run from
+    code, or the Windows portable zip)."""
     executable = executable or sys.executable
     platform = platform or sys.platform
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
@@ -90,6 +103,11 @@ def install_kind(executable=None, platform=None, frozen=None):
         return "setup" if os.path.exists(os.path.join(folder, "unins000.exe")) else None
     if platform == "darwin":
         return "app" if app_bundle(executable) else None
+    appimage = os.environ.get("APPIMAGE", "")
+    if appimage and os.path.isfile(appimage):
+        return "appimage"
+    if folder == DEB_FOLDER and os.path.exists(DEB_RECORD):
+        return "deb"
     return "folder"
 
 
@@ -125,15 +143,17 @@ def fetch_release(url=None, timeout=15):
         return json.loads(response.read(1024 * 1024).decode("utf-8"))
 
 
-def check(release=None, platform=None):
+def check(release=None, platform=None, kind=None):
     """Return an Update if a newer release with a file for this system exists, else None."""
+    if platform is None and kind is None:
+        kind = install_kind()
     release = fetch_release() if release is None else release
     if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
         return None
     tag = str(release.get("tag_name", ""))
     if not parse_version(tag) or parse_version(tag) <= parse_version(current_version()):
         return None
-    wanted = asset_name(platform)
+    wanted = asset_name(platform, kind)
     for asset in release.get("assets") or []:
         if isinstance(asset, dict) and asset.get("name") == wanted and asset.get("browser_download_url"):
             return Update(".".join(str(n) for n in parse_version(tag)), asset["browser_download_url"], wanted,
@@ -216,6 +236,32 @@ exit 0
 '''
 
 
+APPIMAGE_HELPER = r'''#!/bin/sh
+# Put the downloaded AppImage in place of the running one, then start it again.
+pid="$1"; image="$2"; target="$3"; relaunch="$4"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
+cp "$image" "$target.new" && chmod 755 "$target.new" || { echo "could not copy the new AppImage"; exit 1; }
+mv -f "$target.new" "$target" || { rm -f "$target.new"; echo "could not replace the AppImage"; exit 1; }
+echo "installed"
+[ "$relaunch" = "1" ] && nohup "$target" --autoplay >/dev/null 2>&1 &
+exit 0
+'''
+
+DEB_HELPER = r'''#!/bin/sh
+# Install the downloaded package (asks for the computer's password), then start T-Play again.
+pid="$1"; package="$2"; target="$3"; relaunch="$4"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
+chmod 644 "$package"
+if pkexec apt-get install -y "$package"; then
+  echo "installed"
+else
+  echo "could not install the package"
+fi
+[ "$relaunch" = "1" ] && nohup "$target/T-Play" --autoplay >/dev/null 2>&1 &
+exit 0
+'''
+
+
 def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pid=None):
     """Start installing the downloaded file. The caller must then quit T-Play promptly.
     Returns the log file the helper writes to."""
@@ -233,6 +279,10 @@ def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pi
         script, target = MAC_HELPER, app_bundle(executable)
     elif kind == "folder":
         script, target = LINUX_HELPER, os.path.dirname(executable)
+    elif kind == "appimage":
+        script, target = APPIMAGE_HELPER, os.environ["APPIMAGE"]
+    elif kind == "deb":
+        script, target = DEB_HELPER, os.path.dirname(executable)
     else:
         raise ValueError("This copy of T-Play cannot update itself. Download the new version from %s"
                          % RELEASES_PAGE)

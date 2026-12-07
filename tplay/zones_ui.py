@@ -178,7 +178,9 @@ class ZoneCard(QtWidgets.QFrame):
 
 
 class ZonesPage(QtWidgets.QWidget):
-    POLL_MS = 3000
+    POLL_MS = 3000          # while the page (or the schedule page) is shown
+    WATCH_MS = 15000        # in the background, to warn about silent zones
+    ALERT_AFTER = 180       # seconds a zone must be silent or offline before a warning
     FORGET_AFTER = 60       # seconds without an announcement before a discovered zone that does not answer goes
 
     def __init__(self, main):
@@ -186,12 +188,15 @@ class ZonesPage(QtWidgets.QWidget):
         self.main = main
         self.signals = Signals()
         self.signals.answered.connect(self.on_answer)
-        self.pool = ThreadPoolExecutor(max_workers=8)
+        self.pool = ThreadPoolExecutor(max_workers=8)     # status questions
+        self.lines = {}                                    # address -> one-at-a-time line for its commands
         self.zones = {}         # address -> {"status", "error", "seen", "remote"}
         self.names = {}         # address -> zone name from its announcement
         self.cards = {}
         self.outlet = ALL
-        self.active = False
+        self.active = False             # the page is shown
+        self.helping_schedule = False   # the schedule page is shown and wants to know other zones
+        self.watching = False
         self.socket = None
 
         self.title = label("All outlets", "heading")
@@ -215,6 +220,18 @@ class ZonesPage(QtWidgets.QWidget):
         self.notice_box = QtWidgets.QFrame()
         self.notice_box.setObjectName("panel")
         self.notice_box.setLayout(hbox(self.notice, open_settings, spacing=16, margins=(16, 12, 16, 12)))
+        self.alert_text = label("", word_wrap=True)
+        self.alert_text.setStyleSheet("color: #ffd7d4; font-weight: 600;")
+        alert_icon = QtWidgets.QLabel("!")
+        alert_icon.setFixedSize(26, 26)
+        alert_icon.setAlignment(Qt.AlignCenter)
+        alert_icon.setStyleSheet("background: #ff5f57; color: #1c1c1e; border-radius: 13px; font-weight: 800;")
+        self.alert_box = QtWidgets.QFrame()
+        self.alert_box.setObjectName("alertbox")
+        self.alert_box.setStyleSheet("QFrame#alertbox { background: #3a1f1f; border: 1px solid #ff5f57;"
+                                     " border-radius: 10px; }")
+        self.alert_box.setLayout(hbox(alert_icon, self.alert_text, spacing=12, margins=(14, 10, 14, 10)))
+        self.alert_box.hide()
 
         self.outlet_tabs = QtWidgets.QHBoxLayout()   # outlets; wraps into the scroll area if many
         self.outlet_tabs.setSpacing(6)
@@ -225,7 +242,7 @@ class ZonesPage(QtWidgets.QWidget):
 
         content = QtWidgets.QWidget()
         content.setObjectName("transparent")
-        content.setLayout(vbox(top, self.notice_box, hbox(self.outlet_tabs, None), self.empty, self.grid, None,
+        content.setLayout(vbox(top, self.alert_box, self.notice_box, hbox(self.outlet_tabs, None), self.empty, self.grid, None,
                                spacing=18, margins=(24, 24, 24, 24)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -236,29 +253,45 @@ class ZonesPage(QtWidgets.QWidget):
         self.poll_timer = QtCore.QTimer(self)
         self.poll_timer.timeout.connect(self.poll)
         self.refresh()
+        QtCore.QTimer.singleShot(0, self.update_watch)     # warn about silent zones from the start
 
     # ---- on and off ---------------------------------------------------------
 
     def key(self):
         return self.main.settings["network_key"]
 
-    def set_active(self, on):
-        """Listen and ask only while the page is shown."""
-        if on == self.active:
-            return
-        self.active = on
+    def set_active(self, on, schedule=False):
+        """on: this page is shown. schedule: the schedule page is shown (it lists zones found here)."""
+        shown_now = (on or schedule) and not (self.active or self.helping_schedule)
+        self.active, self.helping_schedule = on, schedule
+        self.update_watch()
+        if shown_now and self.watching:
+            self.poll()                 # fresh answers at once, not after the next background round
         if on:
-            self.start_listening()
-            for address in self.main.settings["remote_outlets"]:
+            self.refresh()
+
+    def update_watch(self):
+        """Listen and ask while shown; in the background too when warnings about silent zones are on."""
+        settings = self.main.settings
+        background = settings["zone_alerts"] and bool(settings["network_key"])
+        want = self.active or self.helping_schedule or background
+        if want:
+            for address in settings["remote_outlets"]:
                 self.zones.setdefault(address, {"status": None, "error": "", "seen": 0, "remote": True})
+        if want and not self.watching:
+            self.watching = True
+            self.start_listening()
             self.poll()
-            self.poll_timer.start(self.POLL_MS)
-        else:
+        elif not want and self.watching:
+            self.watching = False
             self.poll_timer.stop()
             if self.socket:
                 self.socket.close()
                 self.socket = None
-        self.refresh()
+        if self.watching:
+            interval = self.POLL_MS if self.active or self.helping_schedule else self.WATCH_MS
+            if self.poll_timer.interval() != interval or not self.poll_timer.isActive():
+                self.poll_timer.start(interval)
 
     def start_listening(self):
         self.socket = QtNetwork.QUdpSocket(self)
@@ -295,6 +328,7 @@ class ZonesPage(QtWidgets.QWidget):
         for address, entry in list(self.zones.items()):
             if not entry["remote"] and entry["status"] is None and now - entry["seen"] > self.FORGET_AFTER:
                 del self.zones[address]
+                self.update_alert_box()
                 continue
             self.ask(address)
         self.refresh()
@@ -310,14 +344,17 @@ class ZonesPage(QtWidgets.QWidget):
         self.pool.submit(work)
 
     def send(self, address, action, value=None):
+        """Send a command. Commands to one zone go out one after another, in the order they were given."""
         key = self.key()
+        if address not in self.lines:
+            self.lines[address] = ThreadPoolExecutor(max_workers=1)
 
         def work():
             try:
                 self.signals.answered.emit(address, netcontrol.command(address, key, action, value), "")
             except Exception as error:
                 self.signals.answered.emit(address, None, "Command failed: %s" % (str(error) or "no answer"))
-        self.pool.submit(work)
+        self.lines[address].submit(work)
 
     def send_all(self, action):
         for address in self.visible_addresses():
@@ -333,7 +370,60 @@ class ZonesPage(QtWidgets.QWidget):
             entry["seen"] = time.time()
             entry["outlet"] = status.get("outlet", "")
             self.names[address] = status.get("zone", "")
-        self.refresh()
+        self.check_alert(address)
+        if self.active:
+            self.refresh()
+        if self.helping_schedule:
+            self.main.schedule_page.refresh_picker()
+
+    # ---- warnings -----------------------------------------------------------
+
+    @staticmethod
+    def problem(entry):
+        """What is wrong with a zone, or "" if nothing."""
+        status = entry.get("status")
+        if status is None:
+            return "is not connected"
+        if status.get("state") == "reconnecting":
+            return "has lost its stream and is reconnecting"
+        if str(status.get("schedule", "")).startswith("By schedule") and status.get("state") != "playing":
+            return "is silent but should be playing by its schedule"
+        return ""
+
+    def zone_name(self, address):
+        status = self.zones.get(address, {}).get("status") or {}
+        name = status.get("zone") or self.names.get(address) or address
+        outlet = self.outlet_of(address) if address in self.zones else ""
+        return "%s (%s)" % (name, outlet) if outlet and outlet != name else name
+
+    def check_alert(self, address):
+        entry = self.zones.get(address)
+        if entry is None:
+            return
+        problem = self.problem(entry)
+        now = time.time()
+        if not problem:
+            if entry.get("alerted"):
+                self.main.statusBar().showMessage("%s is playing again." % self.zone_name(address), 15000)
+            entry["problem"], entry["since"], entry["alerted"] = "", 0, False
+        else:
+            if entry.get("problem") != problem:
+                entry["problem"], entry["since"], entry["alerted"] = problem, now, entry.get("alerted", False)
+            if not entry.get("alerted") and now - entry["since"] >= self.ALERT_AFTER \
+                    and self.main.settings["zone_alerts"]:
+                entry["alerted"] = True
+                text = "%s %s." % (self.zone_name(address), problem)
+                self.main.statusBar().showMessage(text, 60000)
+                tray = getattr(self.main, "tray", None)
+                if tray is not None and tray.isVisible():
+                    tray.showMessage("T-Play: zone needs attention", text, QtWidgets.QSystemTrayIcon.Warning, 15000)
+        self.update_alert_box()
+
+    def update_alert_box(self):
+        lines = ["%s %s (since %s)." % (self.zone_name(a), e["problem"], time.strftime("%H:%M", time.localtime(e["since"])))
+                 for a, e in sorted(self.zones.items()) if e.get("alerted") and e.get("problem")]
+        self.alert_text.setText("\n".join(lines))
+        self.alert_box.setVisible(bool(lines))
 
     # ---- addresses typed in -------------------------------------------------
 
@@ -358,9 +448,11 @@ class ZonesPage(QtWidgets.QWidget):
         self.refresh()
 
     def forget(self, address):
+        self.zones.get(address, {}).update(alerted=False, problem="")
         self.main.settings["remote_outlets"] = [a for a in self.main.settings["remote_outlets"] if a != address]
         self.main.save_queue()
         self.zones.pop(address, None)
+        self.update_alert_box()
         card = self.cards.pop(address, None)
         if card:
             card.hide()
@@ -411,8 +503,9 @@ class ZonesPage(QtWidgets.QWidget):
                 old.deleteLater()
         for name in [ALL] + outlets:
             count = len([a for a in self.zones if name == ALL or self.outlet_of(a) == name])
-            tab = QtWidgets.QPushButton("%s  %d" % ("All outlets" if name == ALL else name, count))
+            tab = QtWidgets.QPushButton(("%s  %d" % ("All outlets" if name == ALL else name, count)).replace("&", "&&"))
             tab.setObjectName("nav")
+            tab.setStyleSheet("font-weight: 600; padding: 0 12px;")   # same width checked or not, never cut off
             tab.setCheckable(True)
             tab.setChecked(name == self.outlet)
             tab.setCursor(Qt.PointingHandCursor)
