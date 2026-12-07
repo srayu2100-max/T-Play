@@ -59,9 +59,30 @@ def main(folder):
     settings["queue"].append({"source": "https://muxu.mewstream.com/proxy/rpvspa?mp=/stream",
                               "title": "La Résidence Phou Vao Luang Prabang - Spa"})
     settings["playlists"] = {"Morning focus": settings["queue"][:3], "Night drive": settings["queue"][3:6]}
+    lobby = "https://muxu.mewstream.com/proxy/rpvpoo?mp=/stream"
+    brasserie = "https://muxu.mewstream.com/proxy/rpvbra?mp=/stream"
+    def slot(i, kind, source, name, days, start, end, volume=None):
+        return {"id": i, "kind": kind, "source": source, "name": name, "days": days, "date": "", "start": start,
+                "end": end, "volume": volume, "shuffle": False}
+    settings["schedule"] = [
+        slot(1, "playlist", "Morning focus", "Morning focus", [0, 1, 2, 3, 4], "07:00", "10:00", 40),
+        slot(2, "stream", lobby, "Lobby", [0, 1, 2, 3, 4], "10:00", "17:00", 50),
+        slot(3, "playlist", "Night drive", "Night drive", [0, 1, 2, 3, 4], "17:00", "21:00", 60),
+        slot(4, "stream", brasserie, "La Brasserie", [0, 1, 2, 3], "21:00", "23:00", 55),
+        slot(5, "playlist", "Night drive", "Friday night", [4], "21:00", "00:00", 65),
+        slot(6, "stream", "https://muxu.mewstream.com/proxy/rpvspa?mp=/stream", "Spa", [5, 6], "08:00", "12:00", 40),
+        slot(7, "playlist", "Night drive", "Night drive", [5], "18:00", "00:00", 65),
+        slot(8, "folder", "/music/Lounge", "Lounge", [6], "12:00", "22:00", 50)]
+    settings["use_hours"] = True
+    settings["hours"] = {"0": ["07:00", "23:00"], "1": ["07:00", "23:00"], "2": ["07:00", "23:00"],
+                         "3": ["07:00", "23:00"], "4": ["07:00", "00:00"], "5": ["08:00", "00:00"],
+                         "6": ["08:00", "22:00"]}
     window = MainWindow(settings, SamplePlayer())
-    for timer in (window.timer, window.update_timer, window.first_update_check, window.info_timer):
+    for timer in (window.timer, window.update_timer, window.first_update_check, window.info_timer,
+                  window.schedule_timer, window.first_schedule_run):
         timer.stop()
+    import datetime as dt
+    window.clock = lambda: dt.datetime(2026, 12, 7, 14, 28)   # a Monday afternoon, as in the design
     window.play_index(1)
     window.tick()
     window.table.selectRow(4)
@@ -87,6 +108,16 @@ def main(folder):
         dialog.show()
         shot(dialog, name)
         dialog.close()
+    window.show_page(window.PAGE_SCHEDULE)
+    shot(window, "10-schedule")
+    from tplay.schedule_ui import OperatingHoursDialog, ScheduleItemDialog
+    items = settings["schedule"]
+    for name, dialog in (("11-add-to-schedule", ScheduleItemDialog(window, settings, items, items[2])),
+                         ("12-operating-hours", OperatingHoursDialog(settings, window))):
+        dialog.show()
+        shot(dialog, name)
+        dialog.close()
+    window.show_page(window.PAGE_SONGS)
     window.resize(960, 600)
     shot(window, "8-main-small-window")
     window.show_now_playing()

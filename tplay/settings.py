@@ -18,6 +18,11 @@ DEFAULTS = {
     "playlists": {},              # name -> list of saved tracks
     "auto_update": True,          # install new releases automatically
     "zone_name": "",              # set for a zone window (started with --zone)
+    "schedule": [],               # music schedule items (see schedule.py)
+    "schedule_on": True,          # switch music by the schedule
+    "use_hours": False,           # play the schedule only within operating hours
+    "hours": {str(d): ["07:00", "23:00"] for d in range(7)},
+    "closed_mode": "silent",      # when closed: "silent" or "quiet" (fallback folder at 20%)
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,

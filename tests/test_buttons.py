@@ -43,10 +43,15 @@ def window(qapp, tmp_path, quiet):
     settings["queue"] = [{"source": str(tmp_path / n), "artist": "Lumen Row", "album": "Slow Rivers"}
                          for n in ("a.mp3", "b.mp3", "c.mp3")]
     settings["playlists"] = {"Morning focus": settings["queue"][:2]}
+    settings["schedule"] = [{"id": 1, "kind": "playlist", "source": "Morning focus", "name": "Morning focus",
+                             "days": list(range(7)), "date": "", "start": "00:00", "end": "23:59", "volume": None,
+                             "shuffle": False}]
     win = MainWindow(settings, FakePlayer())
     win.timer.stop()
     win.update_timer.stop()
     win.first_update_check.stop()
+    win.schedule_timer.stop()
+    win.first_schedule_run.stop()
     win.info_timer.stop()
     win.quit = lambda: None
     win.check_for_updates = lambda manual=False: None   # no real GitHub checks from the About button
@@ -68,6 +73,11 @@ def wired(button):
     for signature in ("clicked(bool)", "toggled(bool)", "pressed()"):
         if button.isSignalConnected(meta.method(meta.indexOfSignal(signature))):
             return True
+    if button.group() is not None:          # handled by its button group (day tabs, kind choice)
+        group = button.group()
+        meta = group.metaObject()
+        return any(group.isSignalConnected(meta.method(meta.indexOfSignal(sig)))
+                   for sig in ("idClicked(int)", "buttonClicked(QAbstractButton*)", "idToggled(int,bool)"))
     return bool(isinstance(button, QtWidgets.QToolButton) and button.menu())
 
 
@@ -165,3 +175,23 @@ def test_table_right_click_menu(window, quiet):
     window.table.selectRow(0)
     window.table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(0, 0, 1, 5), True)
     assert window.build_table_menu().actions()[-1].text() == "Remove 2 from queue"
+
+
+def test_every_schedule_page_button_works(window, quiet):
+    window.show_page(window.PAGE_SCHEDULE)
+    QtWidgets.QApplication.processEvents()
+    page = window.schedule_page
+    assert page.day_table.rowCount() == 1                     # Edit and Delete buttons exist
+    assert check_buttons(page, quiet) == []
+
+
+@pytest.mark.parametrize("which", ["item", "hours"])
+def test_schedule_window_buttons_work(window, quiet, which):
+    from tplay.schedule_ui import OperatingHoursDialog, ScheduleItemDialog
+    settings = window.settings
+    dialog = (ScheduleItemDialog(window, settings, settings["schedule"], settings["schedule"][0])
+              if which == "item" else OperatingHoursDialog(settings, window))
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    assert check_buttons(dialog, quiet) == []
+    dialog.close()

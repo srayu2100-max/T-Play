@@ -167,6 +167,8 @@ def main(argv=None):
             window.show_window()
         elif message == "quit":
             window.quit()
+        elif message == "reload":
+            window.reload_schedule()
     zones.serve(server, on_message)
 
     if sys.platform == "darwin":

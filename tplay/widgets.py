@@ -41,6 +41,10 @@ STROKE = {
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>',
     "nowplaying": '<path d="M6 18V10M12 18V6M18 18v-5"/>',
     "check": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    "calendar": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "zones": '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
+             '<rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
 }
 # Filled icons.
 FILL = {
@@ -144,7 +148,9 @@ QMenu::item { padding: 6px 18px; border-radius: 6px; }
 QMenu::item:selected { background: %(LINE)s; }
 QLineEdit, QSpinBox, QComboBox { background: %(BAR)s; color: %(TEXT)s; border: 1px solid %(FIELD_LINE)s;
                                  border-radius: 8px; padding: 0 10px; min-height: 42px; }
-QSpinBox { qproperty-buttonSymbols: NoButtons; }
+QAbstractSpinBox { qproperty-buttonSymbols: NoButtons; }
+QTimeEdit, QDateEdit { background: %(BAR)s; color: %(TEXT)s; border: 1px solid %(FIELD_LINE)s; border-radius: 8px;
+                       padding: 0 10px; min-height: 42px; }
 QComboBox::drop-down { border: 0; width: 24px; }
 QComboBox QAbstractItemView { background: %(BAR)s; border: 1px solid %(LINE)s; selection-background-color: %(LINE)s; }
 QCheckBox { background: transparent; spacing: 10px; min-height: 44px; }

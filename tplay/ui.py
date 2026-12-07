@@ -6,6 +6,7 @@ an icon control bar with a seek bar that shows the buffer, and a full-window
 Now playing view.
 """
 
+import datetime as dt
 import os
 import random
 import sys
@@ -16,6 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, __version__, autostart, icy, updater, zones
+from . import schedule as sc
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
@@ -119,7 +121,7 @@ class Signals(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS = range(3)
+    PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS, PAGE_SCHEDULE = range(4)
 
     def __init__(self, settings, player, autoplay=False):
         super().__init__()
@@ -160,6 +162,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.info_timer = QtCore.QTimer(self)
         self.info_timer.timeout.connect(self.request_stream_info)
         self.info_timer.start(30000)
+        # The schedule: what should play is checked every 15 seconds.
+        self.clock = dt.datetime.now          # replaced in tests
+        self.manual_until = None              # music changed by hand: the schedule waits until this time
+        self.scheduled_key = None             # the schedule item now applied ("closed" when closed)
+        self.volume_before_closed = None
+        self.schedule_timer = QtCore.QTimer(self)
+        self.schedule_timer.timeout.connect(self.run_schedule)
+        self.schedule_timer.start(15000)
 
         self.zone = settings["zone_name"]
         self.setWindowTitle("%s — %s" % (APP_NAME, self.zone) if self.zone else APP_NAME)
@@ -187,6 +197,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.first_update_check.start(20000)
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
+        self.first_schedule_run = QtCore.QTimer(self)   # after the queue starts, so the schedule wins
+        self.first_schedule_run.setSingleShot(True)
+        self.first_schedule_run.timeout.connect(self.run_schedule)
+        self.first_schedule_run.start(500)
 
     # ---- layout -----------------------------------------------------------
 
@@ -273,6 +287,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.playlist_box = vbox(spacing=2)
         new_playlist = self._nav("New playlist", "plus", self.new_playlist)
         playlists = vbox(self._section("PLAYLISTS"), self.playlist_box, new_playlist, spacing=2)
+        self.nav_schedule = self._nav("Weekly schedule", "calendar", lambda: self.show_page(self.PAGE_SCHEDULE), True)
+        schedule_nav = vbox(self._section("SCHEDULE"), self.nav_schedule,
+                            self._nav("Operating hours", "clock", lambda: self.schedule_page.edit_hours()),
+                            spacing=2)
 
         self.startup_check = QtWidgets.QCheckBox("Autoplay after restart")
         self.startup_check.setChecked(self.settings["start_at_login"] and self.settings["autoplay_on_start"])
@@ -284,7 +302,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         content = QtWidgets.QWidget()
         content.setObjectName("transparent")
-        content.setLayout(vbox(library, sources, playlists, None, startup, spacing=20, margins=(10, 16, 10, 16)))
+        content.setLayout(vbox(library, schedule_nav, sources, playlists, None, startup, spacing=20,
+                               margins=(10, 16, 10, 16)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
         scroll.setWidgetResizable(True)
@@ -303,6 +322,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.artist_table = self._group_table("ARTIST")
         self.pages.addWidget(self._group_page("Albums", self.album_table))
         self.pages.addWidget(self._group_page("Artists", self.artist_table))
+        from .schedule_ui import SchedulePage
+        self.schedule_page = SchedulePage(self)
+        self.pages.addWidget(self.schedule_page)
         return self.pages
 
     def _songs_page(self):
@@ -613,10 +635,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_library()
         self.pages.setCurrentIndex(index)
         for page, button in ((self.PAGE_SONGS, self.nav_songs), (self.PAGE_ALBUMS, self.nav_albums),
-                             (self.PAGE_ARTISTS, self.nav_artists)):
+                             (self.PAGE_ARTISTS, self.nav_artists), (self.PAGE_SCHEDULE, self.nav_schedule)):
             button.setChecked(page == index)
-        if index != self.PAGE_SONGS:
+        if index in (self.PAGE_ALBUMS, self.PAGE_ARTISTS):
             self.refresh_groups()
+        if index == self.PAGE_SCHEDULE:
+            self.schedule_page.refresh()
 
     def show_library(self):
         self.views.setCurrentIndex(0)
@@ -738,7 +762,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_buffer_line()
         if self.widget:
             self.widget.show_track(title, artist, self.play_button.accessibleName() == "Pause")
-        if self.pages.currentIndex() != self.PAGE_SONGS:
+        if self.pages.currentIndex() in (self.PAGE_ALBUMS, self.PAGE_ARTISTS):
             self.refresh_groups()
 
     def refresh_groups(self):
@@ -824,6 +848,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_downloads()
         self.refresh()
         if was_empty:
+            self.note_manual()
             self.play_index(0)
 
     def open_files(self):
@@ -903,6 +928,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh()
 
     def clear_queue(self):
+        self.note_manual()
         self.retry_timer.stop()
         self.player.stop()
         self.active = False
@@ -948,6 +974,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tracks = [t for t in (track_from(item) for item in self.saved_playlists().get(name, [])) if t]
         if not tracks:
             return
+        self.note_manual()
         self.retry_timer.stop()
         self.queue, self.current, self.on_fallback = tracks, 0, False
         self.show_page(self.PAGE_SONGS)
@@ -1189,6 +1216,7 @@ class MainWindow(QtWidgets.QMainWindow):
         elif self.player.is_playing():
             self.player.pause()
             self.set_playing_ui(False)
+            self.note_manual()
         else:
             self.player.resume()
             self.set_playing_ui(True)
@@ -1308,6 +1336,112 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_about(self):
         AboutDialog(self).exec()
+
+    # ---- schedule ---------------------------------------------------------
+
+    def schedule_state(self):
+        items = sc.clean_items(self.settings["schedule"])
+        hours = sc.clean_hours(self.settings["hours"]) if self.settings["use_hours"] else None
+        return items, hours
+
+    def note_manual(self):
+        """Music was changed by hand: leave it alone until the schedule's next change."""
+        if not self.settings["schedule_on"]:
+            return
+        items, hours = self.schedule_state()
+        if not items and hours is None:
+            return
+        now = self.clock()
+        self.manual_until = sc.next_change(now, items, hours) or (now + dt.timedelta(days=1))
+        self.statusBar().showMessage("Changed by hand. The schedule takes over again at %s."
+                                     % self.manual_until.strftime("%H:%M"), 10000)
+
+    def run_schedule(self, force=False):
+        """Play what the schedule says should play now (checked every 15 seconds)."""
+        if not self.settings["schedule_on"]:
+            self.scheduled_key = None
+            return
+        items, hours = self.schedule_state()
+        if not items and hours is None:
+            return
+        now = self.clock()
+        if force:
+            self.manual_until = None
+        if self.manual_until:
+            if now < self.manual_until:
+                return
+            self.manual_until = None
+        item = sc.active_item(now, items, hours)
+        closed = hours is not None and not sc.is_open(now, hours)
+        if item:
+            key = (item["id"], item["kind"], item["source"], item["volume"], item["shuffle"])
+        else:
+            key = "closed" if closed else None
+        if key is None:
+            self.scheduled_key = None      # open, nothing scheduled: the last music keeps playing
+            return
+        if key == self.scheduled_key:
+            return
+        self.scheduled_key = key
+        if item:
+            self.play_scheduled(item)
+        else:
+            self.close_for_now()
+        if self.pages.currentIndex() == self.PAGE_SCHEDULE:
+            self.schedule_page.refresh()
+
+    def tracks_for(self, item):
+        if item["kind"] == "playlist":
+            return [t for t in (track_from(x) for x in self.saved_playlists().get(item["source"], [])) if t]
+        if item["kind"] == "stream":
+            return [Track(item["source"], item["name"])]
+        return scan_folder(item["source"]) if os.path.isdir(item["source"]) else []
+
+    def play_scheduled(self, item):
+        tracks = self.tracks_for(item)
+        if not tracks:
+            self.statusBar().showMessage("The schedule wanted to play “%s”, but it could not be found." % item["name"],
+                                         30000)
+            return
+        if item["shuffle"]:
+            random.shuffle(tracks)
+        self.retry_timer.stop()
+        self.queue, self.current, self.on_fallback = tracks, 0, False
+        if item["volume"] is not None:
+            self.volume.setValue(item["volume"])
+        elif self.volume_before_closed is not None:
+            self.volume.setValue(self.volume_before_closed)
+        self.volume_before_closed = None
+        self.play_index(0)
+        self.statusBar().showMessage("Schedule: playing %s until %s." % (item["name"], sc.end_text(item["end"])),
+                                     15000)
+
+    def close_for_now(self):
+        """Closing time: silence, or quiet music from the fallback folder."""
+        self.retry_timer.stop()
+        folder = self.settings["fallback_folder"]
+        if self.settings["closed_mode"] == "quiet" and folder and os.path.isdir(folder) and scan_folder(folder):
+            if self.volume_before_closed is None:
+                self.volume_before_closed = self.volume.value()
+            self.queue, self.current, self.on_fallback = scan_folder(folder), 0, True
+            self.volume.setValue(20)
+            self.play_index(0)
+            self.statusBar().showMessage("Closed: playing quiet music.", 15000)
+        else:
+            self.player.stop()
+            self.active = False
+            self.set_playing_ui(False)
+            self.statusBar().showMessage("Closed: the schedule has stopped the music until opening time.", 15000)
+
+    def reload_schedule(self):
+        """Another window changed this zone's schedule: read it again and act on it."""
+        from .settings import Settings
+        fresh = Settings(self.settings.directory)
+        for key in ("schedule", "schedule_on", "use_hours", "hours", "closed_mode"):
+            self.settings[key] = fresh[key]
+        self.run_schedule(force=True)
+        if self.pages.currentIndex() == self.PAGE_SCHEDULE:
+            self.schedule_page.refresh()
 
     # ---- updates ----------------------------------------------------------
 

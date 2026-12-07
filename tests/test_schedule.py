@@ -1,0 +1,83 @@
+import datetime as dt
+
+from tplay import schedule as sc
+
+MON = dt.date(2026, 12, 7)          # a Monday
+
+
+def at(day_offset, hhmm):
+    h, m = map(int, hhmm.split(":"))
+    return dt.datetime.combine(MON + dt.timedelta(days=day_offset), dt.time(h, m))
+
+
+def item(id, start, end, days=(0, 1, 2, 3, 4), kind="playlist", source="Night drive", date="", volume=None):
+    return {"id": id, "kind": kind, "source": source, "name": source, "days": list(days), "date": date,
+            "start": start, "end": end, "volume": volume, "shuffle": False}
+
+
+WEEK = [item(1, "07:00", "10:00", source="Morning focus"),
+        item(2, "10:00", "17:00", kind="stream", source="https://h.test/lobby"),
+        item(3, "17:00", "21:00", source="Night drive"),
+        item(4, "18:00", "00:00", days=(5,), source="Saturday night")]
+HOURS = {"0": ["07:00", "23:00"], "1": ["07:00", "23:00"], "2": ["07:00", "23:00"], "3": ["07:00", "23:00"],
+         "4": ["07:00", "00:00"], "5": ["08:00", "01:00"], "6": None}
+
+
+def test_what_plays_when():
+    assert sc.active_item(at(0, "06:59"), WEEK) is None
+    assert sc.active_item(at(0, "07:00"), WEEK)["source"] == "Morning focus"
+    assert sc.active_item(at(0, "14:28"), WEEK)["kind"] == "stream"
+    assert sc.active_item(at(0, "20:59"), WEEK)["source"] == "Night drive"
+    assert sc.active_item(at(0, "21:00"), WEEK) is None
+    assert sc.active_item(at(5, "09:00"), WEEK) is None            # Saturday: only the evening item
+    assert sc.active_item(at(5, "23:59"), WEEK)["source"] == "Saturday night"
+    assert sc.active_item(at(6, "00:00"), WEEK) is None             # "00:00" end = midnight
+
+
+def test_runs_past_midnight():
+    late = [item(1, "22:00", "02:00", days=(4,), source="Friday late")]
+    assert sc.active_item(at(4, "23:30"), late)["source"] == "Friday late"
+    assert sc.active_item(at(5, "01:59"), late)["source"] == "Friday late"   # Saturday early morning
+    assert sc.active_item(at(5, "02:00"), late) is None
+
+
+def test_overlap_last_added_wins_and_one_off_beats_weekly():
+    items = WEEK + [item(9, "12:00", "13:00", source="Lunch")]
+    assert sc.active_item(at(0, "12:30"), items)["source"] == "Lunch"
+    xmas = item(5, "11:00", "15:00", days=(), date=(MON + dt.timedelta(days=1)).isoformat(), source="Christmas")
+    items.append(xmas)
+    assert sc.active_item(at(1, "12:30"), items)["source"] == "Christmas"   # one-off wins over newer weekly
+    assert sc.active_item(at(0, "12:30"), items)["source"] == "Lunch"       # not on other days
+    assert [i["source"] for i in sc.overlaps(item(10, "16:00", "18:00", days=(0,)), WEEK)] == [
+        "https://h.test/lobby", "Night drive"]
+
+
+def test_operating_hours():
+    assert sc.is_open(at(0, "07:00"), HOURS) and not sc.is_open(at(0, "23:00"), HOURS)
+    assert sc.is_open(at(4, "23:59"), HOURS) and not sc.is_open(at(5, "00:30"), HOURS)   # Friday closes at midnight
+    assert sc.is_open(at(6, "00:30"), HOURS)                       # Saturday's hours run to 01:00 on Sunday
+    assert not sc.is_open(at(6, "12:00"), HOURS)                   # closed all Sunday
+    late = [item(1, "20:00", "23:59", days=(0,))]
+    assert sc.active_item(at(0, "22:30"), late, HOURS) is not None
+    assert sc.active_item(at(0, "23:30"), late, HOURS) is None     # closed: silent
+
+
+def test_next_change():
+    assert sc.next_change(at(0, "14:28"), WEEK) == at(0, "17:00")
+    assert sc.next_change(at(0, "21:30"), WEEK) == at(1, "07:00")
+    assert sc.next_change(at(0, "20:00"), [item(1, "20:00", "23:59", days=(0,))], HOURS) == at(0, "23:00")
+
+
+def test_cleaning_bad_items_and_hours():
+    assert sc.clean_item({"kind": "playlist", "source": "x", "start": "25:00", "end": "10:00", "days": [0]}) is None
+    assert sc.clean_item({"kind": "video", "source": "x", "start": "07:00", "end": "10:00", "days": [0]}) is None
+    assert sc.clean_item(item(1, "07:00", "08:00", days=())) is None          # no day and no date
+    assert sc.clean_item(item(1, "07:00", "08:00", volume=300))["volume"] is None
+    assert sc.clean_hours({"0": None, "1": ["x", "y"]})["0"] is None and sc.clean_hours({})["3"] == ["07:00", "23:00"]
+
+
+def test_texts():
+    assert sc.days_text(range(7)) == "Every day" and sc.days_text([0, 1, 2, 3, 4]) == "Weekdays"
+    assert sc.days_text([5, 6]) == "Weekend" and sc.days_text([0, 1, 2]) == "Mon–Wed"
+    assert sc.days_text([0, 3]) == "Mon, Thu" and sc.end_text("00:00") == "24:00"
+    assert [i["source"] for i in sc.items_on(0, WEEK)] == ["Morning focus", "https://h.test/lobby", "Night drive"]
