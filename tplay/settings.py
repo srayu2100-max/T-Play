@@ -16,6 +16,7 @@ DEFAULTS = {
     "volume": 70,
     "queue": [],
     "playlists": {},              # name -> list of saved tracks
+    "auto_update": True,          # install new releases automatically
     "current": 0,
 }
 

@@ -159,6 +159,37 @@ jobs:
           for ($i = 0; $i -lt 30 -and (Test-Path "$dir\T-Play.exe"); $i++) { Start-Sleep 1 }
           if (Test-Path "$dir\T-Play.exe") { throw "Uninstall left T-Play.exe behind" }
           echo "::notice title=Windows installer::Installed, played and uninstalled cleanly"
+      - name: Check automatic update (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TPLAY_UPDATE_API: http://127.0.0.1:8765/release.json
+          TPLAY_PRETEND_VERSION: "0.0.1"
+        run: |
+          $env:TPLAY_HOME = Join-Path $env:RUNNER_TEMP "tplay-home"
+          New-Item -ItemType Directory -Force $env:TPLAY_HOME, feed | Out-Null
+          $p = Start-Process .\T-Play-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "First install failed" }
+          $dir = "$env:LOCALAPPDATA\Programs\T-Play"
+          Set-Content "$dir\OLD_MARKER.txt" "old"
+          Copy-Item T-Play-Windows-Setup.exe feed\
+          $server = Start-Process python -ArgumentList 'packaging/fake_release.py','feed/T-Play-Windows-Setup.exe','8765' -PassThru
+          Start-Sleep 3
+          $u = Start-Process "$dir\T-Play.exe" -ArgumentList '--update-now' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "--update-now exited with $($u.ExitCode)" }
+          $log = "$env:TPLAY_HOME\update.log"
+          for ($i = 0; $i -lt 120; $i++) {
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Installation process succeeded|Log closed' -Quiet)) { break }
+            Start-Sleep 1
+          }
+          Get-Content $log -Tail 15
+          if (-not (Select-String -Path $log -Pattern 'Installation process succeeded' -Quiet)) { throw "The update did not install" }
+          $s = Start-Process "$dir\T-Play.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "Updated app could not play" }
+          Stop-Process -Id $server.Id
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          echo "::notice title=Auto-update (Windows)::Downloaded the release installer, ran it silently over the installed copy, updated app plays"
+
       - name: macOS disk image (DMG)
         if: runner.os == 'macOS'
         run: |
@@ -179,11 +210,50 @@ jobs:
           echo "Built for: $(lipo -archs /tmp/tplay-dmg/T-Play.app/Contents/MacOS/T-Play)"
           hdiutil detach /tmp/tplay-dmg
           echo "::notice title=macOS DMG::Opens, contains T-Play.app and an Applications shortcut, app plays"
+      - name: Check automatic update (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TPLAY_UPDATE_API: http://127.0.0.1:8765/release.json
+          TPLAY_PRETEND_VERSION: "0.0.1"
+          TPLAY_NO_RELAUNCH: "1"
+        run: |
+          export TPLAY_HOME=$(mktemp -d)
+          mkdir -p /tmp/apps feed && ditto dist/T-Play.app /tmp/apps/T-Play.app && touch /tmp/apps/T-Play.app/Contents/OLD_MARKER
+          cp T-Play-macOS.dmg feed/
+          python packaging/fake_release.py feed/T-Play-macOS.dmg 8765 &
+          sleep 2
+          /tmp/apps/T-Play.app/Contents/MacOS/T-Play --update-now
+          for i in $(seq 1 90); do grep -q -e installed -e failed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
+          cat "$TPLAY_HOME/update.log"
+          grep -q installed "$TPLAY_HOME/update.log"
+          test ! -e /tmp/apps/T-Play.app/Contents/OLD_MARKER
+          /tmp/apps/T-Play.app/Contents/MacOS/T-Play --smoke-test
+          echo "::notice title=Auto-update (macOS)::Downloaded the release DMG, replaced T-Play.app, new app plays"
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           cp packaging/t-play.desktop packaging/install-linux.sh assets/icon.png dist/T-Play/
           tar -czf T-Play-Linux.tar.gz -C dist T-Play
+      - name: Check automatic update (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TPLAY_UPDATE_API: http://127.0.0.1:8765/release.json
+          TPLAY_PRETEND_VERSION: "0.0.1"
+          TPLAY_NO_RELAUNCH: "1"
+        run: |
+          export TPLAY_HOME=$(mktemp -d)
+          mkdir -p /tmp/old feed && cp -r dist/T-Play /tmp/old/T-Play && touch /tmp/old/T-Play/OLD_MARKER
+          cp T-Play-Linux.tar.gz feed/
+          python packaging/fake_release.py feed/T-Play-Linux.tar.gz 8765 &
+          sleep 2
+          /tmp/old/T-Play/T-Play --update-now
+          for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
+          cat "$TPLAY_HOME/update.log"
+          grep -q installed "$TPLAY_HOME/update.log"
+          test ! -e /tmp/old/T-Play/OLD_MARKER
+          /tmp/old/T-Play/T-Play --smoke-test
+          echo "::notice title=Auto-update (Linux)::Downloaded the release archive, replaced the T-Play folder, new app plays"
 
       - uses: actions/upload-artifact@v7
         with:

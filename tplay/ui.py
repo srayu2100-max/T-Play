@@ -15,7 +15,7 @@ from dataclasses import asdict
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import APP_NAME, AUTHOR, __version__, autostart, icy
+from . import APP_NAME, AUTHOR, __version__, autostart, icy, updater
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
@@ -95,6 +95,12 @@ def clear_layout(layout):
             old.deleteLater()
 
 
+def icon_label(name, size=16):
+    widget = QtWidgets.QLabel()
+    widget.setPixmap(icon(name, SOFT).pixmap(size, size))
+    return widget
+
+
 def frame(name, layout=None):
     widget = QtWidgets.QFrame()
     widget.setObjectName(name)
@@ -108,6 +114,8 @@ class Signals(QtCore.QObject):
     downloaded = QtCore.Signal(str, bool)   # url, success
     loaded = QtCore.Signal(list, str)       # tracks, error message
     stream_info = QtCore.Signal(str, dict)  # stream link, {station, song}
+    update_found = QtCore.Signal(object, str, bool)   # Update or None, error, asked by the user
+    update_ready = QtCore.Signal(str, str)            # downloaded file, error
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -123,6 +131,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signals.downloaded.connect(self.on_downloaded)
         self.signals.loaded.connect(self.on_loaded)
         self.signals.stream_info.connect(self.on_stream_info)
+        self.signals.update_found.connect(self.on_update_found)
+        self.signals.update_ready.connect(self.on_update_ready)
+        self.pending_update = None
+        self.updating = False
         self.downloader = Downloader(self.cache, self.signals.progress.emit, self.signals.downloaded.emit)
 
         self.queue = [t for t in (track_from(item) for item in settings["queue"]) if t]
@@ -163,6 +175,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(500)
+        # Look for a new release shortly after starting, then every few hours.
+        self.update_timer = QtCore.QTimer(self)
+        self.update_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
+        self.update_timer.start(updater.CHECK_EVERY_HOURS * 3600 * 1000)
+        QtCore.QTimer.singleShot(20000, lambda: self.check_for_updates(manual=False))
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
 
@@ -181,6 +198,17 @@ class MainWindow(QtWidgets.QMainWindow):
             banner = label("T-Play's audio engine could not start, so nothing can play. %s\nDetails: %s"
                            % (hint, self.player.error or "unknown"), "banner", word_wrap=True)
             outer.addWidget(banner)
+
+        self.update_text = label("", "soft")
+        self.update_action = text_button("Update now", primary=True)
+        self.update_action.clicked.connect(self.update_now)
+        later = text_button("Later")
+        later.clicked.connect(lambda: self.update_bar.hide())
+        self.update_bar = frame("panel", hbox(icon_label("download"), self.update_text, None, later,
+                                              self.update_action, spacing=10, margins=(16, 6, 16, 6)))
+        self.update_bar.setStyleSheet("QFrame#panel { border-radius: 0; border-width: 0 0 1px 0; }")
+        self.update_bar.hide()
+        outer.addWidget(self.update_bar)
 
         self.views = QtWidgets.QStackedWidget()
         outer.addWidget(self.views, 1)
@@ -1230,6 +1258,78 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_about(self):
         AboutDialog(self).exec()
 
+    # ---- updates ----------------------------------------------------------
+
+    def check_for_updates(self, manual=False):
+        """Ask GitHub for a newer release, in the background."""
+        if self.updating or (not manual and not self.settings["auto_update"] and self.pending_update):
+            return
+
+        def work():
+            try:
+                self.signals.update_found.emit(updater.check(), "", manual)
+            except Exception as error:
+                self.signals.update_found.emit(None, str(error) or "Could not reach GitHub.", manual)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_found(self, update, error, manual):
+        if error:
+            if manual:
+                QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not check for updates: %s" % error)
+            return
+        if update is None:
+            if manual:
+                QtWidgets.QMessageBox.information(self, APP_NAME, "T-Play %s is the newest version."
+                                                  % updater.current_version())
+            return
+        self.pending_update = update
+        if self.settings["auto_update"] and updater.install_kind() and not manual:
+            self.update_now()
+            return
+        can_install = bool(updater.install_kind())
+        self.update_text.setText("T-Play %s is available. You have %s." % (update.version, updater.current_version()))
+        self.update_action.setText("Update now" if can_install else "Download")
+        self.update_bar.show()
+
+    def update_now(self):
+        update = self.pending_update
+        if update is None:
+            return
+        if not updater.install_kind():
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(update.page))
+            return
+        self.updating = True
+        self.update_action.setEnabled(False)
+        self.update_text.setText("Downloading T-Play %s…" % update.version)
+        self.update_bar.show()
+        folder = os.path.join(self.settings.directory, "updates")
+
+        def work():
+            try:
+                self.signals.update_ready.emit(updater.download(update, folder), "")
+            except Exception as error:
+                self.signals.update_ready.emit("", str(error) or "The download failed.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_ready(self, path, error):
+        if error:
+            self.updating = False
+            self.update_action.setEnabled(True)
+            self.update_text.setText("The update could not be downloaded: %s" % error)
+            return
+        self.update_text.setText("Installing T-Play %s. T-Play will restart and keep playing…"
+                                 % self.pending_update.version)
+        QtWidgets.QApplication.processEvents()
+        try:
+            self.save_queue()
+            updater.install(path, relaunch=True, log_folder=self.settings.directory)
+        except Exception as error:
+            self.updating = False
+            self.update_action.setEnabled(True)
+            self.update_text.setText("The update could not be installed: %s" % error)
+            return
+        self.quit()
+
     def closeEvent(self, event):
         if self.tray and not self.quitting:
             # Closing the window keeps the music playing; Quit is in the tray menu.
@@ -1415,7 +1515,7 @@ class AboutDialog(QtWidgets.QDialog):
         self.setWindowTitle("About T-Play")
         self.setStyleSheet(style_sheet())
         self.setFont(app_font())
-        self.setFixedSize(440, 420)
+        self.setFixedSize(460, 420)
         logo = QtWidgets.QLabel()
         logo.setPixmap(app_icon().pixmap(72, 72))
         name = label("T-Play")
@@ -1428,10 +1528,15 @@ class AboutDialog(QtWidgets.QDialog):
         copyright_line.setStyleSheet("font-size: 12px;")
         close = text_button("Close", primary=True)
         close.clicked.connect(self.accept)
-        items = vbox(None, logo, name, version, made_by, author, copyright_line, close, None, spacing=12,
+        check = text_button("Check for updates")
+        check.clicked.connect(lambda: (self.accept(), parent.check_for_updates(manual=True)))
+        check.setVisible(hasattr(parent, "check_for_updates"))
+        buttons = hbox(check, close, spacing=10)
+        items = vbox(None, logo, name, version, made_by, author, copyright_line, buttons, None, spacing=12,
                      margins=(24, 24, 24, 24))
-        for widget in (logo, name, version, made_by, author, copyright_line, close):
+        for widget in (logo, name, version, made_by, author, copyright_line):
             items.setAlignment(widget, Qt.AlignHCenter)
+        items.setAlignment(buttons, Qt.AlignHCenter)
         items.insertSpacing(5, -8)
         self.setLayout(items)
 
@@ -1474,6 +1579,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.repeat.setChecked(settings["repeat"])
         self.shuffle = QtWidgets.QCheckBox()
         self.shuffle.setChecked(settings["shuffle"])
+        self.auto_update = QtWidgets.QCheckBox()
+        self.auto_update.setChecked(settings["auto_update"])
 
         def row(text, *controls, note=""):
             words = label(text)
@@ -1501,12 +1608,17 @@ class SettingsDialog(QtWidgets.QDialog):
                         row("Repeat the queue all day", self.repeat),
                         row("Shuffle", self.shuffle),
                         spacing=0)
+        updates = vbox(label("UPDATES", "section"),
+                       row("Update automatically when a new version is released", self.auto_update,
+                           note="T-Play restarts for a few seconds and keeps playing."),
+                       spacing=0)
         cancel = text_button("Cancel")
         cancel.clicked.connect(self.reject)
         done = text_button("Done", primary=True)
         done.clicked.connect(self.accept)
         done.setDefault(True)
-        self.setLayout(vbox(body, offline, playback, hbox(None, cancel, done), spacing=20, margins=(24, 24, 24, 24)))
+        self.setLayout(vbox(body, offline, playback, updates, hbox(None, cancel, done), spacing=20,
+                            margins=(24, 24, 24, 24)))
 
     def browse(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Fallback folder")
@@ -1529,6 +1641,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["fallback_folder"] = self.fallback.text().strip()
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()
+        s["auto_update"] = self.auto_update.isChecked()
         try:
             s.save()
         except OSError as error:

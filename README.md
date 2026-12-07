@@ -18,6 +18,7 @@ Created by Max (Aitthiphol Kamolsatian).
 - Keeps playing when its window is closed. It stays in the system tray / menu bar; Quit is in that menu.
 - Reads song title, artist, album and cover art from the files.
 - Has a Now playing screen and a small always-on-top desktop widget.
+- Updates itself: shortly after starting and every 6 hours it checks this repository's Releases. When a newer version is published, it downloads the file for its system, checks its SHA-256 fingerprint, installs it and restarts, and the queue keeps playing. Turn this off in Settings → Updates; About → **Check for updates** checks at once. (The Windows portable zip, and running from code, show a download notice instead.)
 
 ## Get the app
 

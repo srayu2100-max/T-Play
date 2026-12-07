@@ -80,16 +80,52 @@ def single_instance(config_dir):
     return server
 
 
+def update_command(install):
+    """--check-update / --update-now. Exit codes: 0 found (and install started), 1 none, 2 error."""
+    import tempfile
+
+    from . import updater
+    try:
+        update = updater.check()
+        if update is None:
+            print("T-Play %s is the newest version." % updater.current_version())
+            return 1
+        print("T-Play %s is available: %s" % (update.version, update.url))
+        if not install:
+            return 0
+        kind = updater.install_kind()
+        if not kind:
+            print("This copy cannot update itself. Download it from %s" % update.page)
+            return 2
+        from .settings import config_dir
+        path = updater.download(update, tempfile.mkdtemp(prefix="t-play-download-"))
+        os.makedirs(config_dir(), exist_ok=True)
+        log = updater.install(path, kind, relaunch=os.environ.get("TPLAY_NO_RELAUNCH") != "1",
+                              log_folder=config_dir())
+        print("Installing; progress is written to %s" % log)
+        return 0
+    except Exception as error:
+        print("Update failed: %s" % error)
+        return 2
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tplay", description="T-Play music player")
     parser.add_argument("--autoplay", action="store_true", help="start playing the saved queue at once")
     parser.add_argument("--background", action="store_true",
                         help="start without opening the window (use the tray icon to show it)")
+    parser.add_argument("--check-update", action="store_true",
+                        help="print whether a newer release exists, then exit (0 = yes, 1 = no)")
+    parser.add_argument("--update-now", action="store_true",
+                        help="download and install a newer release if there is one, then exit")
     parser.add_argument("--stream-info", metavar="LINK",
                         help="print a radio stream's station name and song, then exit (1 if none)")
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
+
+    if args.check_update or args.update_now:
+        return update_command(args.update_now)
 
     if args.stream_info:
         from . import icy

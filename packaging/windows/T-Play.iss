@@ -46,3 +46,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\T-Play.exe"; Description: "{cm:LaunchProgram,T-Play}"; Flags: nowait postinstall skipifsilent
+; After an automatic update (silent, /RELAUNCH=1), start T-Play again and resume the music.
+Filename: "{app}\T-Play.exe"; Parameters: "--autoplay"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;

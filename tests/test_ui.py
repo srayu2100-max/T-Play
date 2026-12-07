@@ -463,3 +463,30 @@ def test_network_stream_window_builds_links(app):
     assert dialog.link() == "rtp://@239.1.1.1:5004" and dialog.ok.isEnabled()
     dialog.other.setText("srt://example.test:9000")
     assert dialog.link() == "srt://example.test:9000"
+
+
+def test_update_notice_when_this_copy_cannot_update_itself(window, monkeypatch):
+    from tplay import updater
+    monkeypatch.setattr(updater, "install_kind", lambda *a, **k: None)
+    update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Linux.tar.gz", 1, "", "https://github.com/x")
+    window.on_update_found(update, "", False)
+    assert not window.update_bar.isHidden() and "9.9.9 is available" in window.update_text.text()
+    assert window.update_action.text() == "Download"
+
+
+def test_automatic_update_downloads_installs_and_restarts(window, monkeypatch, tmp_path):
+    from tplay import updater
+    calls = []
+    monkeypatch.setattr(updater, "install_kind", lambda *a, **k: "folder")
+    monkeypatch.setattr(updater, "download", lambda update, folder, progress=None: str(tmp_path / update.name))
+    monkeypatch.setattr(updater, "install", lambda path, **k: calls.append((path, k.get("relaunch"))))
+    monkeypatch.setattr(window, "quit", lambda: calls.append("quit"))
+    window.play_index(0)
+    update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Linux.tar.gz", 1, "", "https://github.com/x")
+    window.on_update_found(update, "", False)            # auto_update is on by default
+    for _ in range(200):
+        QtWidgets.QApplication.processEvents()
+        if "quit" in calls:
+            break
+    assert calls == [(str(tmp_path / "T-Play-Linux.tar.gz"), True), "quit"]
+    assert Settings(window.settings.directory)["queue"][0]["title"] == "a"   # queue saved for the restart
