@@ -36,6 +36,9 @@ class FakePlayer:
     def set_position(self, fraction): pass
     def time_ms(self): return 61000
     def length_ms(self): return 244000
+    def meta(self): return dict(self.tags)
+    def buffer_percent(self): return 100
+    tags = {}
     def set_volume(self, percent): pass
     def set_rate(self, rate): pass
 
@@ -55,6 +58,7 @@ def window(app, tmp_path):
     win = MainWindow(settings, FakePlayer())
     yield win
     win.timer.stop()
+    win.quitting = True
     win.close()
 
 
@@ -104,6 +108,35 @@ def test_pause_widget_and_queue_saved(window):
     assert Settings(window.settings.directory)["queue"][0]["title"] == "a"
 
 
+def test_tags_fill_in_title_artist_and_artwork(window, tmp_path):
+    from PySide6 import QtCore, QtGui
+    image = QtGui.QImage(10, 10, QtGui.QImage.Format_RGB32)
+    image.fill(0xFF8A1F)
+    window.play_index(0)
+    window.player.tags = {"title": "a.mp3"}            # a file name is not a real title
+    window.tick()
+    assert window.queue[0].title == "a"
+    window.player.tags = {"title": "Real Title", "artist": "Real Artist", "album": "Real Album",
+                          "image": image}
+    window.tick()
+    track = window.queue[0]
+    assert (track.title, track.artist, track.album) == ("Real Title", "Real Artist", "Real Album")
+    assert window.table.item(0, 1).text() == "Real Title" and window.artwork == image.cacheKey()
+    window.play_index(1)
+    assert window.artwork == 0 and window.art.text() == "No artwork"
+
+
+def test_closing_window_keeps_playing_when_tray_exists(window):
+    window.play_index(0)
+    window.tray = type("Tray", (), {"hide": lambda self: None})()
+    window.close()
+    assert window.player.state == "playing"
+    window.quitting = True
+    window.close()
+    assert window.player.state == "stopped"
+    window.tray = None
+
+
 def test_settings_dialog_saves(window):
     dialog = SettingsDialog(window.settings, window)
     dialog.ahead.setValue(7)
@@ -111,3 +144,35 @@ def test_settings_dialog_saves(window):
     dialog.accept()
     saved = Settings(window.settings.directory)
     assert saved["download_ahead"] == 7 and saved["shuffle"] is True and saved["start_at_login"] is False
+
+
+def test_built_in_player_reads_and_finishes_a_real_file(app, tmp_path):
+    """The real player (no stand-in) opens a sound file, reads its length and reaches the end."""
+    import math
+    import struct
+    import wave
+
+    from PySide6 import QtCore
+
+    from tplay.player import Player
+
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as tone:
+        tone.setnchannels(1)
+        tone.setsampwidth(2)
+        tone.setframerate(8000)
+        tone.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 5))) for i in range(8000)))
+    player = Player()
+    assert player.available
+    assert player.play(str(path))
+    clock = QtCore.QElapsedTimer()
+    clock.start()
+    while not player.ended() and clock.elapsed() < 10000:
+        app.processEvents()
+    assert player.ended() and not player.failed() and player.length_ms() == 1000
+
+    player.play(str(tmp_path / "missing.mp3"))
+    clock.restart()
+    while not player.failed() and clock.elapsed() < 5000:
+        app.processEvents()
+    assert player.failed()

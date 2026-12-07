@@ -5,12 +5,12 @@ import random
 import threading
 from dataclasses import asdict
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import APP_NAME, AUTHOR, __version__, autostart
 from .cache import Cache, Downloader
-from .playlist import Track, is_downloadable, is_url, load_source, scan_folder
+from .playlist import Track, is_downloadable, is_url, load_source, scan_folder, title_from
 
 GB = 1024 ** 3
 ACCENT = "#ff8a1f"
@@ -38,6 +38,25 @@ QSlider::handle:horizontal { background: #ffffff; width: 12px; margin: -4px 0; b
 def clock(ms):
     seconds = int(ms // 1000)
     return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
+def app_icon():
+    """The T-Play icon, drawn in code so no image file is needed."""
+    pixmap = QtGui.QPixmap(64, 64)
+    pixmap.fill(Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    painter.setBrush(QtGui.QColor(ACCENT))
+    painter.setPen(Qt.NoPen)
+    painter.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    painter.setPen(QtGui.QColor("#1c1c1e"))
+    font = painter.font()
+    font.setPixelSize(38)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, "T")
+    painter.end()
+    return QtGui.QIcon(pixmap)
 
 
 class Signals(QtCore.QObject):
@@ -71,12 +90,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_fallback = False
         self.seeking = False
         self.widget = None
+        self.played_source = ""   # what was handed to the player (file path or link)
+        self.artwork = 0          # id of the cover image shown on the Now playing screen
+        self.quitting = False
+        self.tray = None
 
         self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
         self.resize(1100, 720)
         self.setStyleSheet(STYLE)
         self._build()
         self.player.set_volume(settings["volume"])
+        self._build_tray()
         self.refresh()
 
         self.timer = QtCore.QTimer(self)
@@ -95,8 +120,8 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.setSpacing(0)
 
         if not self.player.available:
-            banner = QtWidgets.QLabel("VLC was not found, so nothing can play yet. Install VLC from videolan.org, "
-                                      "then open T-Play again.")
+            banner = QtWidgets.QLabel("T-Play's audio engine could not start, so nothing can play. "
+                                      "Reinstall T-Play, or run: pip install -r requirements.txt")
             banner.setObjectName("banner")
             banner.setWordWrap(True)
             outer.addWidget(banner)
@@ -129,6 +154,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page(0)
 
         outer.addWidget(self._transport())
+
+    def _build_tray(self):
+        """Menu-bar / system-tray icon, so T-Play keeps playing with its window closed."""
+        if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QtWidgets.QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip(APP_NAME)
+        menu = QtWidgets.QMenu()
+        menu.addAction("Play / Pause", self.toggle_play)
+        menu.addAction("Next", lambda: self.next_track(auto=False))
+        menu.addAction("Previous", self.previous_track)
+        menu.addSeparator()
+        menu.addAction("Show T-Play", self.show_window)
+        menu.addAction("Quit", self.quit)
+        self.tray_menu = menu
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._tray_clicked)
+        self.tray.show()
+
+    def _tray_clicked(self, reason):
+        if reason == QtWidgets.QSystemTrayIcon.Trigger:
+            self.show_window()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit(self):
+        self.quitting = True
+        self.close()
+        QtWidgets.QApplication.quit()
 
     def _nav(self, text, slot, checkable=False):
         button = QtWidgets.QPushButton(text)
@@ -177,6 +234,11 @@ class MainWindow(QtWidgets.QMainWindow):
         page = QtWidgets.QWidget()
         box = QtWidgets.QVBoxLayout(page)
         box.setContentsMargins(32, 32, 32, 32)
+        self.art = QtWidgets.QLabel("No artwork")
+        self.art.setFixedSize(220, 220)
+        self.art.setAlignment(Qt.AlignCenter)
+        self.art.setStyleSheet("background: #2f2f33; border: 1px solid #3a3a3d; border-radius: 12px; color: #a1a1a6;")
+        box.addWidget(self.art)
         heading = QtWidgets.QLabel("NOW PLAYING")
         heading.setObjectName("muted")
         self.now_title = QtWidgets.QLabel()
@@ -383,12 +445,50 @@ class MainWindow(QtWidgets.QMainWindow):
         if is_downloadable(track) and self.cache.has(source):
             self.cache.touch(source)
             source = self.cache.path_for(source)
+        self.played_source = source
+        self.set_artwork(None)
         self.active = self.player.play(source)
         self.player.set_rate(self.speed.currentData())
         self.play_button.setText("Pause" if self.active else "Play")
         self.schedule_downloads()
         self.save_queue()
         self.refresh()
+
+    def set_artwork(self, image):
+        """Show a song's cover image, or the empty placeholder for None."""
+        key = image.cacheKey() if image is not None and not image.isNull() else 0
+        if key == self.artwork:
+            return
+        self.artwork = key
+        if key:
+            self.art.setPixmap(QtGui.QPixmap.fromImage(image).scaled(
+                self.art.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.art.setPixmap(QtGui.QPixmap())
+            self.art.setText("No artwork")
+
+    def apply_meta(self):
+        """Fill in title, artist, album and artwork from the song's own tags."""
+        if not self.queue:
+            return
+        meta = self.player.meta()
+        if not meta:
+            return
+        track = self.queue[self.current]
+        changed = False
+        # Ignore a "title" that is only the file name.
+        untagged = (os.path.basename(self.played_source), self.played_source, track.source)
+        title = meta.get("title", "")
+        if title and title not in untagged and track.title == title_from(track.source):
+            track.title, changed = title, True
+        if meta.get("artist") and not track.artist:
+            track.artist, changed = meta["artist"], True
+        if meta.get("album") and not track.album:
+            track.album, changed = meta["album"], True
+        self.set_artwork(meta.get("image"))
+        if changed:
+            self.save_queue()
+            self.refresh()
 
     def next_index(self, auto):
         count = len(self.queue)
@@ -463,6 +563,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             if self.player.is_playing():
                 self.errors_in_row = 0
+                self.apply_meta()
+            if is_url(self.played_source):
+                self.buffer_label.setText("Stream buffer: %d%%" % self.player.buffer_percent())
             if not self.seeking:
                 self.seek.setValue(int(self.player.position() * 1000))
             self.time_label.setText(clock(self.player.time_ms()))
@@ -506,11 +609,19 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_about(self):
         QtWidgets.QMessageBox.about(self, "About " + APP_NAME,
                                     "<h2>%s</h2><p>Version %s</p><p>Created by %s</p>"
-                                    "<p>Playback uses libVLC, the engine inside VLC.</p>"
+                                    "<p>Playback is built into T-Play.</p>"
                                     % (APP_NAME, __version__, AUTHOR))
 
     def closeEvent(self, event):
+        if self.tray and not self.quitting:
+            # Closing the window keeps the music playing; Quit is in the tray menu.
+            self.save_queue()
+            self.hide()
+            event.ignore()
+            return
         self.save_queue()
+        if self.tray:
+            self.tray.hide()
         self.player.stop()
         if self.widget:
             self.widget.close()
@@ -586,7 +697,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.offline.setChecked(settings["offline"])
         self.cache_gb = self._spin(1, 500, settings["cache_limit_gb"], " GB")
         self.ahead = self._spin(1, 20, settings["download_ahead"], " songs")
-        self.live = self._spin(1, 120, settings["live_buffer_seconds"], " seconds")
         self.fallback = QtWidgets.QLineEdit(settings["fallback_folder"])
         self.fallback.setPlaceholderText("No folder chosen")
         browse = QtWidgets.QPushButton("Browse")
@@ -603,7 +713,6 @@ class SettingsDialog(QtWidgets.QDialog):
             form.addRow(box)
         form.addRow("Cache size limit", self.cache_gb)
         form.addRow("Songs to download ahead", self.ahead)
-        form.addRow("Live stream buffer (applies after restart)", self.live)
         form.addRow("Fallback folder when links fail", fallback_row)
         form.addRow(self.repeat)
         form.addRow(self.shuffle)
@@ -637,7 +746,6 @@ class SettingsDialog(QtWidgets.QDialog):
         s["offline"] = self.offline.isChecked()
         s["cache_limit_gb"] = self.cache_gb.value()
         s["download_ahead"] = self.ahead.value()
-        s["live_buffer_seconds"] = self.live.value()
         s["fallback_folder"] = self.fallback.text().strip()
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()

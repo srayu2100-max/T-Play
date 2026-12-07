@@ -10,7 +10,6 @@ DEFAULTS = {
     "offline": True,              # save songs to disk for offline play
     "cache_limit_gb": 5,
     "download_ahead": 3,          # songs to download before they are needed
-    "live_buffer_seconds": 20,    # network buffer for live streams
     "fallback_folder": "",        # played when every link in the queue fails
     "repeat": True,
     "shuffle": False,
