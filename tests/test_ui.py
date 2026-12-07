@@ -403,3 +403,63 @@ def test_dropped_stream_link_can_be_removed_while_reconnecting(radio):
     radio.remove_tracks([0])                               # the dead link is gone; the other stream plays
     assert not radio.retry_timer.isActive() or radio.current == 0
     assert len(radio.queue) == 1 and radio.player.played[-1].endswith("rpvpoo?mp=/stream")
+
+
+def _ffmpeg():
+    import shutil
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return shutil.which("ffmpeg")
+
+
+@pytest.mark.parametrize("protocol,muxer", [("udp", "mpegts"), ("rtp", "rtp_mpegts")])
+def test_real_player_receives_udp_and_rtp(app, protocol, muxer):
+    """A sender streams a tone to this computer; T-Play plays it from a VLC-style link."""
+    import socket
+    import subprocess
+
+    from PySide6 import QtCore
+
+    from tplay.player import Player
+
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        pytest.skip("no stream sender (ffmpeg) available")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1] & ~1          # RTP wants an even port
+    sock.close()
+    player = Player()
+    player.set_volume(0)
+    player.play("%s://@:%d" % (protocol, port))
+    sender = subprocess.Popen([ffmpeg, "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi",
+                               "-i", "sine=frequency=440:sample_rate=44100", "-c:a", "mp2", "-f", muxer,
+                               "%s://127.0.0.1:%d" % (protocol, port)])
+    try:
+        clock = QtCore.QElapsedTimer()
+        clock.start()
+        while player.time_ms() < 2000 and not player.failed() and clock.elapsed() < 30000:
+            app.processEvents()
+        assert player.time_ms() >= 2000 and not player.failed(), player.error_text()
+    finally:
+        sender.kill()
+        sender.wait()
+        player.stop()
+
+
+def test_network_stream_window_builds_links(app):
+    from tplay.ui import NetworkStreamDialog
+    dialog = NetworkStreamDialog()
+    assert dialog.link() == "udp://@:1234" and dialog.ok.isEnabled()
+    dialog.rtp.setChecked(True)
+    dialog.multicast.setChecked(True)
+    dialog.port.setValue(5004)
+    assert dialog.link() == "" and not dialog.ok.isEnabled()      # needs a multicast address
+    dialog.address.setText("10.0.0.1")
+    assert dialog.link() == "" and "multicast address" in dialog.problem.text()
+    dialog.address.setText("239.1.1.1")
+    assert dialog.link() == "rtp://@239.1.1.1:5004" and dialog.ok.isEnabled()
+    dialog.other.setText("srt://example.test:9000")
+    assert dialog.link() == "srt://example.test:9000"

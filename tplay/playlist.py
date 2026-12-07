@@ -31,8 +31,36 @@ class Track:
             self.title = title_from(self.source)
 
 
+STREAM_SCHEMES = ("http", "https", "rtsp", "rtsps", "mms", "mmsh", "rtmp", "udp", "rtp", "srt")
+UDP_TIMEOUT_US = 10 * 1000 * 1000   # a UDP source silent this long counts as dropped (then T-Play reconnects)
+
+
 def is_url(source):
-    return urlparse(source).scheme in ("http", "https", "rtsp", "mms", "rtmp")
+    return urlparse(source).scheme in STREAM_SCHEMES
+
+
+def _host_port(netloc):
+    """Split "@239.1.1.1:1234", "@:1234" or "0.0.0.0:1234" (VLC writes an "@" before the group)."""
+    host, _, port = netloc.split("@")[-1].rpartition(":")
+    return host, port
+
+
+def network_link(protocol, multicast, port, address=""):
+    """The VLC-style link for a UDP or RTP stream, e.g. udp://@:1234 or rtp://@239.1.1.1:5004."""
+    return "%s://@%s:%d" % (protocol.lower(), address.strip() if multicast else "", int(port))
+
+
+def engine_url(source):
+    """Rewrite VLC-style UDP / RTP links into the form T-Play's engine opens; other links are unchanged."""
+    parts = urlparse(source)
+    if parts.scheme not in ("udp", "rtp"):
+        return source
+    host, port = _host_port(parts.netloc)
+    options = parts.query
+    if parts.scheme == "udp":
+        extra = "overrun_nonfatal=1&fifo_size=1000000&timeout=%d" % UDP_TIMEOUT_US
+        options = options + "&" + extra if options else extra
+    return "%s://%s:%s%s" % (parts.scheme, host or "0.0.0.0", port, "?" + options if options else "")
 
 
 def ext_of(source):
@@ -41,10 +69,26 @@ def ext_of(source):
 
 
 def title_from(source):
-    path = urlparse(source).path if is_url(source) else source
+    parts = urlparse(source)
+    if parts.scheme in ("udp", "rtp"):
+        host, port = _host_port(parts.netloc)
+        name = parts.scheme.upper()
+        if host and host != "0.0.0.0":
+            return "%s multicast %s:%s" % (name, host, port) if _is_multicast(host) else "%s stream %s:%s" % (
+                name, host, port)
+        return "%s stream · port %s" % (name, port)
+    path = parts.path if is_url(source) else source
     name = unquote(os.path.basename(path.rstrip("/\\")))
     stem = os.path.splitext(name)[0]
     return stem or source
+
+
+def _is_multicast(host):
+    import ipaddress
+    try:
+        return ipaddress.ip_address(host).is_multicast
+    except ValueError:
+        return False
 
 
 def is_downloadable(track):

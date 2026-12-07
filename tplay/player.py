@@ -7,6 +7,8 @@ streams play out of the box.
 
 from PySide6 import QtCore
 
+from .playlist import engine_url
+
 try:
     from PySide6 import QtMultimedia
     _IMPORT_ERROR = ""
@@ -30,7 +32,7 @@ class Player:
     def play(self, source):
         if not self.available:
             return False
-        url = QtCore.QUrl(source) if "://" in source else QtCore.QUrl.fromLocalFile(source)
+        url = QtCore.QUrl(engine_url(source)) if "://" in source else QtCore.QUrl.fromLocalFile(source)
         # Clear first: Qt ignores setSource() with the link it already has, so without this a
         # reconnect to the same stream after it failed or ended would never really reconnect.
         self._player.setSource(QtCore.QUrl())

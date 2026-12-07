@@ -11,6 +11,7 @@ Created by Max (Aitthiphol Kamolsatian).
 - Removes songs or links from the queue: select them and press Delete (or Backspace), click **Remove**, or right-click → **Remove from queue**. Saves the queue as named playlists.
 - Saves linked songs to disk before they are needed, so playback continues without internet. The cache has a size limit and removes the least recently played songs first.
 - Skips songs that fail, and switches to a fallback folder if nothing in the queue can play.
+- Receives UDP and RTP streams, unicast or multicast, like VLC: sidebar → **Network stream**, or paste a link such as `udp://@:1234` or `udp://@239.1.1.1:1234`.
 - Plays internet radio and background-music streams (Shoutcast / Icecast), shows the station name and the song now playing, and reconnects on its own if a stream drops (after 3 s, then 6, 12, … up to every 60 s). A dropped stream reconnects to the same stream, so each zone keeps its own music.
 - Remembers the queue, and can start playing as soon as it opens.
 - Can open itself when you log in (Settings → "Open T-Play when I log in").

@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt
 
 from . import APP_NAME, AUTHOR, __version__, autostart, icy
 from .cache import Cache, Downloader
-from .playlist import Track, is_downloadable, is_url, load_source, scan_folder, title_from
+from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
                       play_button, set_play_state, style_sheet, text_button)
 
@@ -236,7 +236,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sources = vbox(self._section("SOURCES"),
                        self._nav("Open folder", "folder", self.open_folder),
                        self._nav("Open files", "file", self.open_files),
-                       self._nav("Network stream", "globe", self.focus_link_box), spacing=2)
+                       self._nav("Network stream", "globe", self.open_network_stream), spacing=2)
         self.playlist_box = vbox(spacing=2)
         new_playlist = self._nav("New playlist", "plus", self.new_playlist)
         playlists = vbox(self._section("PLAYLISTS"), self.playlist_box, new_playlist, spacing=2)
@@ -567,6 +567,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page(self.PAGE_SONGS)
         self.url_edit.setFocus()
         self.url_edit.selectAll()
+
+    def open_network_stream(self):
+        dialog = NetworkStreamDialog(self)
+        if dialog.exec() == QtWidgets.QDialog.Accepted and dialog.link():
+            self.show_page(self.PAGE_SONGS)
+            self.add_source(dialog.link())
 
     def open_group(self, name):
         self.show_page(self.PAGE_SONGS)
@@ -1302,6 +1308,105 @@ class MiniWidget(QtWidgets.QWidget):
 
     def mouseReleaseEvent(self, _event):
         self.drag_from = None
+
+
+class NetworkStreamDialog(QtWidgets.QDialog):
+    """Open a UDP or RTP stream (unicast or multicast), as in VLC, or paste any stream link."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Network stream")
+        self.setStyleSheet(style_sheet() + "QRadioButton { background: transparent; spacing: 10px; min-height: 36px; }"
+                           "QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px;"
+                           " border: 1px solid #6e6e73; background: #1c1c1e; }"
+                           "QRadioButton::indicator:checked { border: 1px solid %s; background: qradialgradient("
+                           "cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #ffffff, stop:0.32 #ffffff,"
+                           " stop:0.38 %s, stop:1 %s); }" % (ACCENT, ACCENT, ACCENT))
+        self.setFont(app_font())
+        self.setMinimumWidth(640)
+
+        self.udp = QtWidgets.QRadioButton("UDP")
+        self.rtp = QtWidgets.QRadioButton("RTP")
+        self.udp.setChecked(True)
+        self.unicast = QtWidgets.QRadioButton("Unicast")
+        self.multicast = QtWidgets.QRadioButton("Multicast")
+        self.unicast.setChecked(True)
+        protocol, mode = QtWidgets.QButtonGroup(self), QtWidgets.QButtonGroup(self)
+        for group, buttons in ((protocol, (self.udp, self.rtp)), (mode, (self.unicast, self.multicast))):
+            for button in buttons:
+                group.addButton(button)
+                button.toggled.connect(self.update_form)
+        self.port = QtWidgets.QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(1234)
+        self.port.setAccessibleName("Port")
+        self.address = QtWidgets.QLineEdit()
+        self.address.setPlaceholderText("e.g. 239.1.1.1")
+        self.address.setAccessibleName("Multicast IP address")
+        for field in (self.port, self.address):
+            field.setMinimumWidth(160)
+        self.port.valueChanged.connect(self.update_form)
+        self.address.textChanged.connect(self.update_form)
+        self.address_label = label("IP Address")
+
+        form = QtWidgets.QGridLayout()
+        form.setHorizontalSpacing(32)
+        form.setVerticalSpacing(4)
+        for column, text in enumerate(("PROTOCOL", "MODE", "ADDRESS")):
+            form.addWidget(label(text, "section"), 0, column if column < 2 else 2, 1, 1 if column < 2 else 2)
+        form.addWidget(self.udp, 1, 0)
+        form.addWidget(self.rtp, 2, 0)
+        form.addWidget(self.unicast, 1, 1)
+        form.addWidget(self.multicast, 2, 1)
+        form.addWidget(label("Port"), 1, 2, Qt.AlignRight)
+        form.addWidget(self.port, 1, 3)
+        form.addWidget(self.address_label, 2, 2, Qt.AlignRight)
+        form.addWidget(self.address, 2, 3)
+
+        self.preview = label("", "soft")
+        self.preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.problem = label("", "muted")
+        self.other = QtWidgets.QLineEdit()
+        self.other.setPlaceholderText("Or paste any stream link: http://, https://, rtsp://, udp://, rtp://, srt://")
+        self.other.setAccessibleName("Stream link")
+        self.other.textChanged.connect(self.update_form)
+
+        cancel = text_button("Cancel")
+        cancel.clicked.connect(self.reject)
+        self.ok = text_button("Add and play", primary=True)
+        self.ok.clicked.connect(self.accept)
+        self.ok.setDefault(True)
+        self.setLayout(vbox(label("Receive a UDP or RTP stream", "appname"), form,
+                            hbox(label("Link:", "muted"), self.preview, None), self.problem,
+                            self.other, hbox(None, cancel, self.ok), spacing=14, margins=(24, 24, 24, 24)))
+        self.update_form()
+
+    def link(self):
+        other = self.other.text().strip()
+        if other:
+            return other
+        if self.multicast.isChecked() and not self._multicast_ok():
+            return ""
+        return network_link("RTP" if self.rtp.isChecked() else "UDP", self.multicast.isChecked(),
+                            self.port.value(), self.address.text())
+
+    def _multicast_ok(self):
+        import ipaddress
+        try:
+            return ipaddress.ip_address(self.address.text().strip()).is_multicast
+        except ValueError:
+            return False
+
+    def update_form(self, *_args):
+        multicast = self.multicast.isChecked()
+        self.address.setEnabled(multicast)
+        self.address_label.setEnabled(multicast)
+        problem = ""
+        if not self.other.text().strip() and multicast and not self._multicast_ok():
+            problem = "Enter a multicast address from 224.0.0.0 to 239.255.255.255."
+        self.problem.setText(problem)
+        self.preview.setText(self.link() or "—")
+        self.ok.setEnabled(bool(self.link()))
 
 
 class AboutDialog(QtWidgets.QDialog):
