@@ -4,6 +4,7 @@ import http.client
 import re
 from urllib.parse import urlparse
 
+from .net import ssl_context
 from .playlist import USER_AGENT
 
 MAX_META_INTERVAL = 256 * 1024
@@ -26,9 +27,11 @@ def fetch(url, timeout=10):
     parts = urlparse(url)
     if parts.scheme not in ("http", "https"):
         return {}
-    conn_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
-    conn = conn_class(parts.hostname, parts.port, timeout=timeout)
+    if parts.scheme == "https":
+        conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=ssl_context())
+    else:
+        conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
     try:
         conn.request("GET", path, headers={"Icy-MetaData": "1", "User-Agent": USER_AGENT})
         response = conn.getresponse()

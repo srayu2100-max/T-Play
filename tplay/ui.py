@@ -507,12 +507,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def retry_stream(self):
         """A live stream dropped or would not connect: try the same stream again, waiting longer each time."""
+        reason = self.player.error_text() or ("The stream ended." if self.player.ended() else "")
         self.player.stop()
         self.active = False
         delay = self.retry_delay
         self.retry_delay = min(60, self.retry_delay * 2)
         self.play_button.setText("Play")
         self.buffer_label.setText("Stream lost. Reconnecting in %d s…" % delay)
+        self.buffer_label.setToolTip(reason)
+        self.statusBar().showMessage("Stream lost: %s" % reason if reason else "Stream lost.", delay * 1000)
         self.retry_timer.start(delay * 1000)
 
     def set_artwork(self, image):

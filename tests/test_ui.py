@@ -38,6 +38,7 @@ class FakePlayer:
     def length_ms(self): return 244000
     def meta(self): return dict(self.tags)
     def buffer_percent(self): return 100
+    def error_text(self): return "Could not connect" if self.state == "failed" else ""
     tags = {}
     def set_volume(self, percent): pass
     def set_rate(self, rate): pass
@@ -228,3 +229,75 @@ def test_station_name_and_song_are_shown(radio):
     assert radio.queue[1].title == "rpvpoo"
     radio.play_index(1)
     assert radio.now_artist.text() == ""                  # old song is not shown for the new stream
+
+
+def test_real_player_reconnects_to_the_same_link(app, tmp_path):
+    """A stream that was down, or that ended, plays again when the same link is opened again."""
+    import functools
+    import http.server
+    import math
+    import socket
+    import struct
+    import threading
+    import wave
+
+    from PySide6 import QtCore
+
+    from tplay.player import Player
+
+    web = tmp_path / "web"
+    web.mkdir()
+    with wave.open(str(web / "s.wav"), "wb") as tone:
+        tone.setnchannels(1)
+        tone.setsampwidth(2)
+        tone.setframerate(8000)
+        tone.writeframes(b"".join(struct.pack("<h", int(4000 * math.sin(i / 5))) for i in range(8000)))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    url = "http://127.0.0.1:%d/s.wav" % port
+
+    def wait(cond, ms):
+        clock = QtCore.QElapsedTimer()
+        clock.start()
+        while not cond() and clock.elapsed() < ms:
+            app.processEvents()
+
+    player = Player()
+    player.set_volume(0)
+    player.play(url)                              # nothing is listening yet
+    wait(player.failed, 10000)
+    assert player.failed()
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(web))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        player.stop()
+        player.play(url)                          # the server is back: same link
+        wait(lambda: player.failed() or player.ended(), 15000)
+        assert player.ended() and not player.failed()
+
+        player.play(url)                          # it ended: same link again
+        wait(lambda: player.failed() or player.time_ms() > 300, 10000)
+        assert not player.failed() and player.time_ms() > 300
+    finally:
+        player.stop()
+        httpd.shutdown()
+
+
+def test_second_copy_shows_the_first_instead_of_starting(app, tmp_path):
+    from tplay.__main__ import single_instance
+    first = single_instance(str(tmp_path))
+    assert first is not None
+    shown = []
+    first.newConnection.connect(lambda: shown.append(first.nextPendingConnection()))
+    assert single_instance(str(tmp_path)) is None          # a second copy steps aside
+    for _ in range(50):
+        app.processEvents()
+        if shown:
+            break
+    assert shown
+    first.close()
+    assert single_instance(str(tmp_path / "other")) is not None   # other settings folder: allowed

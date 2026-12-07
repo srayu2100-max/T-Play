@@ -179,3 +179,12 @@ def test_icy_station_and_song_from_a_radio_stream():
     assert info == {"station": "La Résidence - Spa", "song": "Sensitizer - Wuhan"}
     assert icy.fetch("http://127.0.0.1:9/nothing-listens-here", timeout=2) == {}
     assert icy.fetch("rtsp://h.test/x") == {}
+
+
+def test_secure_connections_trust_the_bundled_certificate_list():
+    import certifi
+    from tplay.net import ssl_context
+    context = ssl_context()
+    assert context.verify_mode == __import__("ssl").CERT_REQUIRED
+    assert context.cert_store_stats()["x509_ca"] >= 100          # certifi's list is loaded
+    assert certifi.where()

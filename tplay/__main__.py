@@ -1,6 +1,7 @@
 """Start T-Play:  python -m tplay  [--autoplay] [--background] [--smoke-test [FILE_OR_LINK]]"""
 
 import argparse
+import os
 import sys
 
 
@@ -53,16 +54,50 @@ def smoke_test(app, source=""):
     return 0 if ok else 1
 
 
+def instance_name(config_dir):
+    """One name per user and settings folder, so only one copy of T-Play runs on it."""
+    import getpass
+    import hashlib
+    key = "%s|%s" % (getpass.getuser(), os.path.abspath(config_dir))
+    return "t-play-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def single_instance(config_dir):
+    """Return a server for this copy, or None after asking the copy already running to show itself."""
+    from PySide6 import QtNetwork
+
+    name = instance_name(config_dir)
+    socket = QtNetwork.QLocalSocket()
+    socket.connectToServer(name)
+    if socket.waitForConnected(500):
+        socket.write(b"show")
+        socket.waitForBytesWritten(500)
+        socket.disconnectFromServer()
+        return None
+    QtNetwork.QLocalServer.removeServer(name)  # left behind if T-Play crashed
+    server = QtNetwork.QLocalServer()
+    server.listen(name)
+    return server
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tplay", description="T-Play music player")
     parser.add_argument("--autoplay", action="store_true", help="start playing the saved queue at once")
     parser.add_argument("--background", action="store_true",
                         help="start without opening the window (use the tray icon to show it)")
+    parser.add_argument("--stream-info", metavar="LINK",
+                        help="print a radio stream's station name and song, then exit (1 if none)")
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
 
-    from PySide6 import QtWidgets
+    if args.stream_info:
+        from . import icy
+        info = icy.fetch(args.stream_info)
+        print(info or "No station information.")
+        return 0 if info.get("station") else 1
+
+    from PySide6 import QtCore, QtWidgets
 
     from . import APP_NAME
 
@@ -75,11 +110,23 @@ def main(argv=None):
     from .settings import Settings
     from .ui import MainWindow, app_icon
 
+    settings = Settings()
+    server = single_instance(settings.directory)
+    if server is None:
+        return 0  # T-Play is already running; its window has been brought to the front.
+
     app.setStyle("Fusion")
     app.setWindowIcon(app_icon())
-    settings = Settings()
     player = Player()
     window = MainWindow(settings, player, autoplay=args.autoplay)
+    server.newConnection.connect(lambda: (server.nextPendingConnection(), window.show_window()))
+    if sys.platform == "darwin":
+        # Clicking T-Play in the Dock while it plays from the menu bar shows the window again.
+        def on_state(state):
+            from PySide6.QtCore import Qt
+            if state == Qt.ApplicationActive and window.isHidden() and not window.quitting:
+                window.show_window()
+        QtCore.QTimer.singleShot(2000, lambda: app.applicationStateChanged.connect(on_state))
     if window.tray:
         app.setQuitOnLastWindowClosed(False)
     if args.background and window.tray:

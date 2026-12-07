@@ -114,6 +114,18 @@ jobs:
           done < .github/test-streams.txt
           exit $bad
 
+      - name: Check secure links work with no system certificates (macOS and Linux)
+        if: runner.os != 'Windows'
+        env:
+          SSL_CERT_FILE: /nonexistent/cert.pem
+          SSL_CERT_DIR: /nonexistent
+        run: |
+          app=dist/T-Play/T-Play; [ "$RUNNER_OS" = macOS ] && app=dist/T-Play.app/Contents/MacOS/T-Play
+          for u in $(grep '^https' .github/test-streams.txt); do
+            if "$app" --stream-info "$u"; then echo "::notice title=Secure link OK ($RUNNER_OS)::$u"; exit 0; fi
+          done
+          echo "::error title=Secure links fail ($RUNNER_OS)::The packaged app could not open any https test link"; exit 1
+
       - name: Windows installer (Setup.exe) and portable zip
         if: runner.os == 'Windows'
         shell: pwsh

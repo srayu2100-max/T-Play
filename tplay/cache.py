@@ -6,6 +6,7 @@ import queue
 import threading
 import urllib.request
 
+from .net import ssl_context
 from .playlist import USER_AGENT, ext_of
 
 
@@ -65,7 +66,7 @@ class Cache:
         part = path + ".part"
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response, open(part, "wb") as out:
+            with urllib.request.urlopen(request, timeout=timeout, context=ssl_context()) as response, open(part, "wb") as out:
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
                 while True:

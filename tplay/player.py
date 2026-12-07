@@ -31,6 +31,9 @@ class Player:
         if not self.available:
             return False
         url = QtCore.QUrl(source) if "://" in source else QtCore.QUrl.fromLocalFile(source)
+        # Clear first: Qt ignores setSource() with the link it already has, so without this a
+        # reconnect to the same stream after it failed or ended would never really reconnect.
+        self._player.setSource(QtCore.QUrl())
         self._player.setSource(url)
         self._player.play()
         return True
@@ -60,6 +63,12 @@ class Player:
             return False
         return (self._player.mediaStatus() == QtMultimedia.QMediaPlayer.MediaStatus.InvalidMedia
                 or self._player.error() != QtMultimedia.QMediaPlayer.Error.NoError)
+
+    def error_text(self):
+        """Why the current file or stream could not play, in Qt's words ("" when fine)."""
+        if not self.available:
+            return self.error
+        return self._player.errorString() or ""
 
     def time_ms(self):
         return max(0, self._player.position()) if self.available else 0

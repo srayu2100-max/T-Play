@@ -131,7 +131,8 @@ def fetch_text(url):
     if urlparse(url).scheme not in ("http", "https"):
         raise ValueError("Playlists can only be loaded from http or https links.")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=15) as response:
+    from .net import ssl_context
+    with urllib.request.urlopen(request, timeout=15, context=ssl_context()) as response:
         data = response.read(MAX_PLAYLIST_BYTES + 1)
     if len(data) > MAX_PLAYLIST_BYTES:
         raise ValueError("This playlist is too large.")
