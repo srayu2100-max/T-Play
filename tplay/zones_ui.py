@@ -202,8 +202,12 @@ class ZonesPage(QtWidgets.QWidget):
         self.play_all.clicked.connect(lambda: self.send_all("play"))
         add = text_button("Add outlet by address")
         add.clicked.connect(self.add_address)
-        top = hbox(vbox(label("ZONE CONTROLLER", "section"), self.title, self.summary, spacing=6), None,
-                   self.pause_all, self.play_all, add, spacing=12)
+        top = QtWidgets.QGridLayout()
+        top.setHorizontalSpacing(12)
+        top.setVerticalSpacing(12)
+        top.addLayout(vbox(label("ZONE CONTROLLER", "section"), self.title, self.summary, spacing=6), 0, 0)
+        top.addLayout(hbox(None, self.pause_all, self.play_all, add, spacing=12), 0, 1, Qt.AlignRight | Qt.AlignTop)
+        top.setColumnStretch(0, 1)
 
         self.notice = label("", "soft", word_wrap=True)
         open_settings = text_button("Open Settings", primary=True)
@@ -212,7 +216,7 @@ class ZonesPage(QtWidgets.QWidget):
         self.notice_box.setObjectName("panel")
         self.notice_box.setLayout(hbox(self.notice, open_settings, spacing=16, margins=(16, 12, 16, 12)))
 
-        self.outlet_tabs = QtWidgets.QHBoxLayout()
+        self.outlet_tabs = QtWidgets.QHBoxLayout()   # outlets; wraps into the scroll area if many
         self.outlet_tabs.setSpacing(6)
         self.grid = QtWidgets.QGridLayout()
         self.grid.setHorizontalSpacing(16)
@@ -429,7 +433,8 @@ class ZonesPage(QtWidgets.QWidget):
                 card = self.cards[address] = ZoneCard(self, address)
             entry = self.zones[address]
             card.show_status(entry["status"], entry["error"], entry["remote"])
-            self.grid.addWidget(card, i // 2, i % 2)
+            columns = self.columns()
+            self.grid.addWidget(card, i // columns, i % columns)
             card.show()
         for address, card in self.cards.items():
             if address not in addresses:
@@ -444,6 +449,15 @@ class ZonesPage(QtWidgets.QWidget):
         self.empty.setVisible(not self.zones)
         for button in (self.pause_all, self.play_all):
             button.setEnabled(any(self.zones[a]["status"] is not None for a in addresses))
+
+    def columns(self):
+        """Two cards side by side when there is room, otherwise one under the other."""
+        return 2 if self.width() >= 900 else 1
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if (event.oldSize().width() >= 900) != (event.size().width() >= 900):
+            self.refresh()
 
     def choose_outlet(self, name):
         self.outlet = name
