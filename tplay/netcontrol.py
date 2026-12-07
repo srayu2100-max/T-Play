@@ -78,11 +78,37 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
+PIN_HEADER = "X-TPlay-PIN"
+# What each phone-remote role may do. Managers may also change the music.
+STAFF_ACTIONS = ("play", "pause", "next", "previous", "volume", "mute")
+MANAGER_ACTIONS = STAFF_ACTIONS + ("play_playlist", "play_stream", "announce")
+
+
+def remote_page():
+    from .remote_page import PAGE
+    return PAGE.encode("utf-8")
+
+
+def local_address():
+    """This computer's address on the local network (for the phone remote link)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))      # picks the network card; sends nothing
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
 class ControlServer:
     """The small web service of one T-Play window. status() and command() run on the window's thread."""
 
-    def __init__(self, key, status, command, ports=range(FIRST_PORT, LAST_PORT + 1)):
+    def __init__(self, key, status, command, ports=range(FIRST_PORT, LAST_PORT + 1), pins=None):
+        """pins: a function returning {pin: "staff" or "manager"} for the phone remote (or None: no remote)."""
         self.key = key
+        self.pins = pins
+        self.failures = {}          # address -> [times of wrong PINs], to stop guessing
         self.bridge = Bridge()
         self.status_func, self.command_func = status, command
         self.httpd = None
@@ -104,7 +130,54 @@ class ControlServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _role(self):
+                """The phone-remote role of this request's PIN, or None (after too many wrong PINs too)."""
+                import time
+                if server.pins is None:
+                    return None
+                ip = self.client_address[0]
+                recent = [t for t in server.failures.get(ip, []) if time.time() - t < 60]
+                server.failures[ip] = recent
+                if len(recent) >= 5:
+                    return None
+                given = self.headers.get(PIN_HEADER, "")
+                for pin, role in server.pins().items():
+                    if pin and hmac.compare_digest(given.encode(), pin.encode()):
+                        return role
+                recent.append(time.time())
+                return None
+
+            def _remote(self):
+                role = self._role()
+                if role is None:
+                    self._reply(401, {"error": "Wrong PIN (or too many tries: wait a minute)."})
+                return role
+
+            def _remote_status(self, role):
+                status = dict(server.bridge.run(server.status_func), role=role)
+                if role != "manager":
+                    status.pop("playlists", None)
+                    status.pop("streams", None)
+                return status
+
             def do_GET(self):
+                if self.path in ("/", "/remote") and server.pins is not None:
+                    page = remote_page()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(page)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(page)
+                    return
+                if self.path == "/remote/status" and server.pins is not None:
+                    role = self._remote()
+                    if role:
+                        try:
+                            self._reply(200, self._remote_status(role))
+                        except Exception as error:
+                            self._reply(500, {"error": str(error)})
+                    return
                 if self.path != "/status":
                     return self._reply(404, {"error": "not found"})
                 if not self._allowed():
@@ -115,6 +188,22 @@ class ControlServer:
                     self._reply(500, {"error": str(error)})
 
             def do_POST(self):
+                if self.path == "/remote/command" and server.pins is not None:
+                    role = self._remote()
+                    if not role:
+                        return
+                    try:
+                        length = min(int(self.headers.get("Content-Length") or 0), 16 * 1024)
+                        data = json.loads(self.rfile.read(length) or b"{}")
+                        action, value = str(data.get("action", "")), data.get("value")
+                        allowed = MANAGER_ACTIONS if role == "manager" else STAFF_ACTIONS
+                        if action not in allowed:
+                            return self._reply(403, {"error": "Your PIN may not do that."})
+                        server.bridge.run(lambda: server.command_func(action, value))
+                        self._reply(200, self._remote_status(role))
+                    except Exception as error:
+                        self._reply(400, {"error": str(error)})
+                    return
                 if self.path != "/command":
                     return self._reply(404, {"error": "not found"})
                 if not self._allowed():

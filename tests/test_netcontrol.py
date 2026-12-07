@@ -398,3 +398,55 @@ def test_silent_zone_sends_email(qapp, tmp_path, monkeypatch):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def remote_call(address, pin, path, body=None):
+    import json as _json
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request("http://%s%s" % (address, path), method="POST" if body is not None else "GET",
+                                     data=_json.dumps(body).encode() if body is not None else None,
+                                     headers={netcontrol.PIN_HEADER: pin, "Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=5) as response:
+            text = response.read().decode()
+            return response.status, (text if path in ("/", "/remote") else _json.loads(text))
+    except urllib.error.HTTPError as error:
+        return error.code, _json.loads(error.read().decode() or "{}")
+
+
+def test_phone_remote_with_staff_and_manager_pins(qapp, tmp_path):
+    win = make_window(tmp_path, "Pool")
+    try:
+        win.settings.update({"control_on": False, "remote_on": True, "staff_pin": "1111", "manager_pin": "9999",
+                             "max_volume": 70})
+        win.apply_limits()
+        win.restart_control()
+        address = "127.0.0.1:%d" % win.control.port
+        assert win.remote_link().endswith(":%d/" % win.control.port)
+        code, page = in_background(lambda: remote_call(address, "", "/"))
+        assert code == 200 and "T-Play remote" in page
+        code, status = in_background(lambda: remote_call(address, "1111", "/remote/status"))
+        assert code == 200 and status["role"] == "staff" and "playlists" not in status and status["max_volume"] == 70
+        code, status = in_background(lambda: remote_call(address, "1111", "/remote/command", {"action": "play"}))
+        assert code == 200 and status["state"] == "playing"
+        code, status = in_background(lambda: remote_call(address, "1111", "/remote/command",
+                                                          {"action": "volume", "value": 95}))
+        assert status["volume"] == 70                                     # the limit holds for phones too
+        code, _ = in_background(lambda: remote_call(address, "1111", "/remote/command",
+                                                     {"action": "play_playlist", "value": "Evening lounge"}))
+        assert code == 403                                                # staff may not change the music
+        code, status = in_background(lambda: remote_call(address, "9999", "/remote/command",
+                                                          {"action": "play_playlist", "value": "Evening lounge"}))
+        assert code == 200 and status["role"] == "manager" and status["playlists"] == ["Evening lounge"]
+        code, _ = in_background(lambda: remote_call(address, "", "/status"))   # zone control stays off
+        assert code == 401
+        for _ in range(5):                                                # guessing PINs locks out for a minute
+            assert in_background(lambda: remote_call(address, "0000", "/remote/status"))[0] == 401
+        assert in_background(lambda: remote_call(address, "1111", "/remote/status"))[0] == 401
+    finally:
+        win.quitting = True
+        if win.control:
+            win.control.close()
+        win.close()

@@ -215,9 +215,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.talio = Connection(self)
         self.talio.restart()
         self.announce_checked = self.clock()           # announcements due after this moment play
-        self.announce_timer = QtCore.QTimer(self)
-        self.announce_timer.timeout.connect(self.run_announcements)
-        self.announce_timer.start(5000)
+        self.jingle_timer = QtCore.QTimer(self)       # scheduled announcements (not the network one)
+        self.jingle_timer.timeout.connect(self.run_announcements)
+        self.jingle_timer.start(5000)
         self.backup_timer = QtCore.QTimer(self)        # a copy of the settings every day
         self.backup_timer.timeout.connect(self.daily_backup)
         self.backup_timer.start(6 * 3600 * 1000)
@@ -1652,16 +1652,28 @@ class MainWindow(QtWidgets.QMainWindow):
             self.control = None
         self.announce_timer.stop()
         s = self.settings
-        if not (s["control_on"] and s["network_key"]):
+        zone_control = bool(s["control_on"] and s["network_key"])
+        phone = bool(s["remote_on"] and (s["staff_pin"] or s["manager_pin"]))
+        if not (zone_control or phone):
             return
         from . import netcontrol
+        pins = (lambda: {s["staff_pin"]: "staff", s["manager_pin"]: "manager"}) if phone else None
         try:
-            self.control = netcontrol.ControlServer(s["network_key"], self.control_status, self.control_command)
+            self.control = netcontrol.ControlServer(s["network_key"] if zone_control else "", self.control_status,
+                                                    self.control_command, pins=pins)
         except OSError as error:
             self.statusBar().showMessage("Zone control could not start: %s" % error, 15000)
             return
-        self.announce()
-        self.announce_timer.start(5000)
+        if zone_control:
+            self.announce()
+            self.announce_timer.start(5000)
+
+    def remote_link(self):
+        """The address phones open for the phone remote, or "" when it is off."""
+        if not (self.control and self.control.pins):
+            return ""
+        from . import netcontrol
+        return "http://%s:%d/" % (netcontrol.local_address(), self.control.port)
 
     def announce(self):
         if self.control:
@@ -1690,7 +1702,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return {"zone": self.zone or "Main", "outlet": self.settings["outlet_name"], "version": __version__,
                 "state": state, "title": title, "artist": artist,
                 "kind": ("stream" if track and self.is_live(track) else "playlist") if track else "",
-                "volume": self.volume.value(), "muted": self.volume_before_mute is not None,
+                "volume": self.volume.value(), "max_volume": self.settings["max_volume"],
+                "muted": self.volume_before_mute is not None,
                 "schedule": self.schedule_summary(),
                 "playlists": sorted(self.saved_playlists(), key=str.lower),
                 "streams": [[url, name] for url, name in streams.items()]}
@@ -2238,6 +2251,20 @@ class SettingsDialog(QtWidgets.QDialog):
             lambda _i: self.smtp_port.setValue({"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security.currentData()]))
         for field in (self.email_to, self.smtp_user, self.smtp_from, self.smtp_password, self.smtp_host):
             field.setMaximumWidth(260)
+        self.remote_on = QtWidgets.QCheckBox()
+        self.remote_on.setChecked(settings["remote_on"])
+        digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
+        self.staff_pin = QtWidgets.QLineEdit(settings["staff_pin"])
+        self.manager_pin = QtWidgets.QLineEdit(settings["manager_pin"])
+        for field, hint in ((self.staff_pin, "4–8 digits"), (self.manager_pin, "4–8 digits, different")):
+            field.setValidator(digits)
+            field.setPlaceholderText(hint)
+            field.setFixedWidth(160)
+        window = parent if hasattr(parent, "remote_link") else None
+        link = window.remote_link() if window else ""
+        self.remote_link = label(link or "Turn it on, set a PIN and press Done. The link then shows here.",
+                                 "soft", word_wrap=True)
+        self.remote_link.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.telegram_on = QtWidgets.QCheckBox()
         self.telegram_on.setChecked(settings["telegram_on"])
         self.telegram_token = QtWidgets.QLineEdit(settings["telegram_token"])
@@ -2388,6 +2415,14 @@ class SettingsDialog(QtWidgets.QDialog):
                      row("Mail server", self.smtp_host, self.smtp_port),
                      row("Security", self.smtp_security, test_email),
                      spacing=0)
+        phone = vbox(label("PHONE REMOTE", "section"),
+                     row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
+                         note="Staff open a web page on a phone or tablet on the same Wi-Fi network. No app to "
+                              "install."),
+                     row("Staff PIN", self.staff_pin, note="Play, pause, next song and volume (up to the limit)."),
+                     row("Manager PIN", self.manager_pin, note="Also change the music and play announcements."),
+                     row("Link to open on the phone", self.remote_link),
+                     spacing=0)
         chats = vbox(label("LINE AND TELEGRAM ALERTS", "section"),
                      row("Send warnings to Telegram", self.telegram_on,
                          note="Make a bot with @BotFather, add it to your group, then type its token and the "
@@ -2421,7 +2456,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, email, chats, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2623,6 +2658,19 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def accept(self):
         s = self.settings
+        staff, manager = self.staff_pin.text().strip(), self.manager_pin.text().strip()
+        if self.remote_on.isChecked():
+            problem = ""
+            if not (staff or manager):
+                problem = "Set a staff PIN or a manager PIN for the phone remote."
+            elif any(pin and len(pin) < 4 for pin in (staff, manager)):
+                problem = "PINs need at least 4 digits."
+            elif staff and staff == manager:
+                problem = "The staff and manager PINs must be different."
+            if problem:
+                QtWidgets.QMessageBox.warning(self, APP_NAME, problem)
+                return
+        s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:
             try:
