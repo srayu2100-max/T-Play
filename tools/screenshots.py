@@ -77,6 +77,7 @@ def main(folder):
     settings["hours"] = {"0": ["07:00", "23:00"], "1": ["07:00", "23:00"], "2": ["07:00", "23:00"],
                          "3": ["07:00", "23:00"], "4": ["07:00", "00:00"], "5": ["08:00", "00:00"],
                          "6": ["08:00", "22:00"]}
+    settings["business_type"], settings["business_name"], settings["setup_done"] = "hotel", "Riverside Grand", True
     window = MainWindow(settings, SamplePlayer())
     for timer in (window.timer, window.update_timer, window.first_update_check, window.info_timer,
                   window.schedule_timer, window.first_schedule_run):
@@ -149,6 +150,16 @@ def main(folder):
     page.choose_outlet("Main hotel")
     shot(window, "14-zone-controller-outlet")
     page.choose_outlet("\x00all")
+    from tplay.setup_ui import BusinessSetupDialog
+    fresh = Settings(os.path.join(folder, "_setup"))
+    setup = BusinessSetupDialog(fresh, window)
+    setup.cards["hotel"].setChecked(True)
+    setup.business_name.setText("Riverside Grand")
+    setup.place_name.setText("Main hotel")
+    setup.update_form()
+    setup.show()
+    shot(setup, "17-business-setup")
+    setup.close()
     from tplay.schedule_ui import CopyScheduleDialog
     copy = CopyScheduleDialog("Main window", [("Spa", "Spa"), ("@192.168.1.20:47811", "La Brasserie & Pool · Main hotel"),
                                               ("@10.8.0.5:47810", "Café · City outlet")], window)

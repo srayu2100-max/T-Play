@@ -170,6 +170,7 @@ def main(argv=None):
         elif message == "reload":
             window.reload_schedule()
     zones.serve(server, on_message)
+    QtCore.QTimer.singleShot(800, window.first_setup)     # business setup, the first time only
 
     if sys.platform == "darwin":
         # Clicking T-Play in the Dock while it plays from the menu bar shows the window again.

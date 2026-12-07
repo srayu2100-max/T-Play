@@ -40,6 +40,9 @@ DEFAULTS = {
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,
+    "business_type": "",          # Talio Enterprise Suite business type (see business.py)
+    "business_name": "",
+    "setup_done": False,          # the business setup was shown (finished or skipped)
 }
 
 

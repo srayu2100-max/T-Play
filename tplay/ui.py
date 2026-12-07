@@ -204,6 +204,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
         self.restart_control()
+        self.backup_timer = QtCore.QTimer(self)        # a copy of the settings every day
+        self.backup_timer.timeout.connect(self.daily_backup)
+        self.backup_timer.start(6 * 3600 * 1000)
+        QtCore.QTimer.singleShot(3000, self.daily_backup)
         self.first_schedule_run = QtCore.QTimer(self)   # after the queue starts, so the schedule wins
         self.first_schedule_run.setSingleShot(True)
         self.first_schedule_run.timeout.connect(self.run_schedule)
@@ -1356,6 +1360,34 @@ class MainWindow(QtWidgets.QMainWindow):
             self.schedule_downloads()
             self.refresh()
 
+    def daily_backup(self):
+        from . import backup
+        try:
+            self.save_queue()
+            backup.daily(self.settings.directory)
+        except OSError:
+            pass
+
+    def backup_all(self, reason):
+        """Copy the settings of this window and of every zone on this computer."""
+        from . import backup
+        self.save_queue()
+        for directory in {self.settings.directory, zones.base_dir()} | {zones.zone_dir(z) for z in zones.list_zones()}:
+            try:
+                backup.make(directory, reason)
+            except OSError:
+                pass
+
+    def first_setup(self):
+        """The business setup, the first time T-Play opens. Music keeps playing while it is open."""
+        if self.settings["setup_done"] or self.zone:
+            return
+        from .setup_ui import BusinessSetupDialog
+        self.setup_dialog = BusinessSetupDialog(self.settings, self)
+        self.setup_dialog.finished.connect(lambda _r: (self.zones_page.refresh(), self.announce()))
+        self.show_window()
+        self.setup_dialog.open()
+
     def apply_import(self):
         """Use settings just imported from a file: playlists, queue, schedule, volume."""
         was_playing = self.active and self.player.is_playing()
@@ -1678,6 +1710,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             self.save_queue()
+            self.backup_all("before-update")
             zones.prepare_update(self.zone)   # close the other zones; they start again afterwards
             updater.install(path, relaunch=True, log_folder=zones.base_dir())
         except Exception as error:
@@ -1963,9 +1996,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.zone = settings["zone_name"]
         self.control_on = QtWidgets.QCheckBox()
         self.control_on.setChecked(settings["control_on"])
-        self.outlet = QtWidgets.QLineEdit(settings["outlet_name"])
-        self.outlet.setPlaceholderText("e.g. Main hotel")
-        self.outlet.setMaximumWidth(260)
+        from . import business
+        self.business_text = label("", "soft", word_wrap=True)
+        change_business = text_button("Change…")
+        change_business.clicked.connect(self.change_business)
+        self.show_business()
         self.network_key = QtWidgets.QLineEdit(settings["network_key"])
         self.network_key.setPlaceholderText("Same key on every T-Play computer")
         self.network_key.setMaximumWidth(260)
@@ -2016,6 +2051,8 @@ class SettingsDialog(QtWidgets.QDialog):
         import_button = text_button("Import settings…")
         import_button.setToolTip("Load playlists, schedule and settings from an exported file")
         import_button.clicked.connect(self.import_settings)
+        restore = text_button("Restore a backup…")
+        restore.clicked.connect(self.restore_backup)
 
         from .player import Player
         self.output = QtWidgets.QComboBox()
@@ -2050,6 +2087,12 @@ class SettingsDialog(QtWidgets.QDialog):
             words.setBuddy(controls[0])
             return line
 
+        place = business.place(settings["business_type"], capital=True)
+        business_box = vbox(label("BUSINESS", "section"),
+                            row("Talio Enterprise Suite", self.business_text, change_business,
+                                note="Type of business, its name and this %s's name. Zones are grouped by %s in "
+                                     "the zone controller." % (place.lower(), place.lower())),
+                            spacing=0)
         body = vbox(label("STARTUP", "section"),
                     row("Open T-Play when I log in", self.login),
                     row("Start playing when T-Play opens", self.autoplay),
@@ -2084,7 +2127,6 @@ class SettingsDialog(QtWidgets.QDialog):
         control = vbox(label("ZONE CONTROL", "section"),
                        row("Allow other T-Play computers to control this one", self.control_on,
                            note="They can see what plays here and change music and volume, with the network key."),
-                       row("Outlet name", self.outlet, note="Zones are grouped by outlet in the zone controller."),
                        row("Network key", self.network_key, new_key,
                            note="Use the same key on every T-Play computer of your business. Keep it private."),
                        row("Warn me when a zone goes silent", self.zone_alerts,
@@ -2105,6 +2147,9 @@ class SettingsDialog(QtWidgets.QDialog):
                      row("Security", self.smtp_security, test_email),
                      spacing=0)
         backup = vbox(label("BACKUP", "section"),
+                      row("Automatic backups", restore,
+                          note="T-Play copies its settings every day and before every update, and keeps the "
+                               "copies for 30 days."),
                       row("Settings file", export, import_button,
                           note="Playlists, schedule, operating hours, zone control and other settings. Not the sound "
                                "output, which belongs to this computer."),
@@ -2119,7 +2164,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2129,6 +2174,45 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def show_business(self):
+        from . import business
+        s = self.settings
+        if not s["business_type"]:
+            self.business_text.setText("Not set up yet")
+            return
+        parts = [business.name(s["business_type"]), s["business_name"], s["outlet_name"]]
+        self.business_text.setText(" · ".join(p for p in parts if p))
+
+    def change_business(self):
+        from .setup_ui import BusinessSetupDialog
+        if BusinessSetupDialog(self.settings, self, first=False).exec() == QtWidgets.QDialog.Accepted:
+            self.show_business()
+
+    def restore_backup(self):
+        from . import backup
+        copies = backup.listing(self.settings.directory)
+        if not copies:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "There are no backups yet. T-Play makes the first one "
+                                              "a few seconds after it starts, then one every day.")
+            return
+        names = [backup.describe(when, reason) for _p, when, reason in copies]
+        choice, ok = QtWidgets.QInputDialog.getItem(self, "Restore a backup", "Go back to the settings, playlists "
+                                                    "and schedule from:", names, 0, False)
+        if not ok or choice not in names:
+            return
+        path = copies[names.index(choice)][0]
+        try:
+            data = backup.read(path)
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, str(error))
+            return
+        self.settings.save()
+        backup.make(self.settings.directory, "before-restore")     # so a restore can be undone too
+        keep = ("audio_output", "audio_output_name", "zone_name")  # this computer's own
+        self.imported = bool(self.settings.update({k: v for k, v in data.items() if k not in keep}))
+        self.settings.save()
+        QtWidgets.QDialog.accept(self)
 
     def email_values(self):
         return {"email_to": self.email_to.text().strip(), "smtp_user": self.smtp_user.text().strip(),
@@ -2203,6 +2287,9 @@ class SettingsDialog(QtWidgets.QDialog):
                 self, APP_NAME, "Replace this computer's playlists, schedule and settings with the ones in the "
                 "file?") != QtWidgets.QMessageBox.Yes:
             return
+        from . import backup
+        self.settings.save()
+        backup.make(self.settings.directory, "before-import")
         taken = self.settings.update({k: v for k, v in data.items() if k not in NOT_EXPORTED})
         self.settings.save()
         self.imported = bool(taken)
@@ -2213,7 +2300,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.network_key.setText(new_key())
 
     def add_zone(self):
-        name, ok = QtWidgets.QInputDialog.getText(self, "Add zone", "Zone name (for example Lobby, Spa, Pool):")
+        from . import business
+        ideas = [z for z in business.zone_ideas(self.settings["business_type"]) if z not in zones.list_zones()]
+        name, ok = QtWidgets.QInputDialog.getItem(self, "Add zone", "Zone name (choose one or type your own):",
+                                                  ideas or [""], 0, True)
         name = zones.safe_name(name)
         if ok and name:
             zones.launch(name)
@@ -2251,7 +2341,6 @@ class SettingsDialog(QtWidgets.QDialog):
                                               "key on your other T-Play computers (Settings → Zone control)." % key)
         s["control_on"] = self.control_on.isChecked()
         s["network_key"] = key
-        s["outlet_name"] = self.outlet.text().strip()
         s["zone_alerts"] = self.zone_alerts.isChecked()
         s.update(self.email_values())
         s["email_on"] = self.email_on.isChecked()

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6 import QtCore, QtNetwork, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import netcontrol
+from . import business, netcontrol
 from .widgets import ACCENT, BG, MUTED, SOFT, icon, icon_button, label, play_button, set_play_state, \
     text_button
 
@@ -201,18 +201,19 @@ class ZonesPage(QtWidgets.QWidget):
         self.watching = False
         self.socket = None
 
-        self.title = label("All outlets", "heading")
+        self.title = label("", "heading")
+        self.section = label("ZONE CONTROLLER", "section")
         self.summary = label("", "muted")
         self.pause_all = text_button("Pause all")
         self.pause_all.clicked.connect(lambda: self.send_all("pause"))
         self.play_all = text_button("Play all")
         self.play_all.clicked.connect(lambda: self.send_all("play"))
-        add = text_button("Add outlet by address")
+        self.add_button = add = text_button("")
         add.clicked.connect(self.add_address)
         top = QtWidgets.QGridLayout()
         top.setHorizontalSpacing(12)
         top.setVerticalSpacing(12)
-        top.addLayout(vbox(label("ZONE CONTROLLER", "section"), self.title, self.summary, spacing=6), 0, 0)
+        top.addLayout(vbox(self.section, self.title, self.summary, spacing=6), 0, 0)
         top.addLayout(hbox(None, self.pause_all, self.play_all, add, spacing=12), 0, 1, Qt.AlignRight | Qt.AlignTop)
         top.setColumnStretch(0, 1)
 
@@ -456,7 +457,7 @@ class ZonesPage(QtWidgets.QWidget):
 
     def add_address(self):
         text, ok = QtWidgets.QInputDialog.getText(
-            self, "Add outlet by address",
+            self, "Add %s by address" % business.place(self.main.settings["business_type"]),
             "Address of a T-Play computer (for example 10.8.0.5 or 10.8.0.5:47811).\n"
             "For other buildings, connect the networks with a VPN first.")
         if not ok:
@@ -530,7 +531,7 @@ class ZonesPage(QtWidgets.QWidget):
                 old.deleteLater()
         for name in [ALL] + outlets:
             count = len([a for a in self.zones if name == ALL or self.outlet_of(a) == name])
-            tab = QtWidgets.QPushButton(("%s  %d" % ("All outlets" if name == ALL else name, count)).replace("&", "&&"))
+            tab = QtWidgets.QPushButton(("%s  %d" % (self.all_places() if name == ALL else name, count)).replace("&", "&&"))
             tab.setObjectName("nav")
             tab.setStyleSheet("font-weight: 600; padding: 0 12px;")   # same width checked or not, never cut off
             tab.setCheckable(True)
@@ -560,12 +561,16 @@ class ZonesPage(QtWidgets.QWidget):
             if address not in addresses:
                 card.hide()
         playing = sum(1 for a in addresses if (self.zones[a]["status"] or {}).get("state") == "playing")
-        self.title.setText("All outlets" if self.outlet == ALL else self.outlet)
+        self.title.setText(self.all_places() if self.outlet == ALL else self.outlet)
+        name = self.main.settings["business_name"]
+        self.section.setText("ZONE CONTROLLER" + (" · " + name.upper() if name else ""))
+        self.add_button.setText("Add %s by address" % business.place(self.main.settings["business_type"]))
         self.summary.setText("%d %s · %d playing" % (len(addresses), "zone" if len(addresses) == 1 else "zones",
                                                      playing))
         if not self.zones:
             self.empty.setText("No zones found yet. Zones on this network appear by themselves within a few seconds "
-                               "once zone control is on there. Other buildings: “Add outlet by address”.")
+                               "once zone control is on there. Other buildings: “Add %s by address”."
+                               % business.place(self.main.settings["business_type"]))
         self.empty.setVisible(not self.zones)
         for button in (self.pause_all, self.play_all):
             button.setEnabled(any(self.zones[a]["status"] is not None for a in addresses))
@@ -578,6 +583,9 @@ class ZonesPage(QtWidgets.QWidget):
         super().resizeEvent(event)
         if (event.oldSize().width() >= 900) != (event.size().width() >= 900):
             self.refresh()
+
+    def all_places(self):
+        return "All " + business.place(self.main.settings["business_type"], plural=True)
 
     def choose_outlet(self, name):
         self.outlet = name

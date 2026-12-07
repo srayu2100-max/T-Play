@@ -30,6 +30,7 @@ def quiet(monkeypatch):
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: ("", "")))
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: ("", "")))
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False)))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", staticmethod(lambda *a, **k: ("", False)))
     monkeypatch.setattr(QtWidgets.QMenu, "exec", lambda self, *a, **k: None)
     monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", staticmethod(lambda url: True))
     monkeypatch.setattr(zones, "launch", lambda zone="", extra=(), popen=None: None)
