@@ -50,15 +50,21 @@ def network_link(protocol, multicast, port, address=""):
     return "%s://@%s:%d" % (protocol.lower(), address.strip() if multicast else "", int(port))
 
 
-def engine_url(source):
+def engine_url(source, platform=None):
     """Rewrite VLC-style UDP / RTP links into the form T-Play's engine opens; other links are unchanged."""
+    import sys
+    platform = platform or sys.platform
     parts = urlparse(source)
     if parts.scheme not in ("udp", "rtp"):
         return source
     host, port = _host_port(parts.netloc)
     options = parts.query
     if parts.scheme == "udp":
-        extra = "overrun_nonfatal=1&fifo_size=1000000&timeout=%d" % UDP_TIMEOUT_US
+        # The receive buffer (fifo_size) needs a threading feature the engine's Windows build lacks,
+        # and asking for it there makes the link fail to open; the timeout works everywhere.
+        extra = "timeout=%d" % UDP_TIMEOUT_US
+        if not platform.startswith("win"):
+            extra = "overrun_nonfatal=1&fifo_size=1000000&" + extra
         options = options + "&" + extra if options else extra
     return "%s://%s:%s%s" % (parts.scheme, host or "0.0.0.0", port, "?" + options if options else "")
 

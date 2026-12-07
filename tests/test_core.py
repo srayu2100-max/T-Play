@@ -194,11 +194,12 @@ def test_udp_and_rtp_links_vlc_style():
     from tplay.playlist import engine_url, is_downloadable, is_url, network_link
     assert network_link("UDP", False, 1234) == "udp://@:1234"
     assert network_link("RTP", True, 5004, " 239.1.1.1 ") == "rtp://@239.1.1.1:5004"
-    assert engine_url("udp://@:1234").startswith("udp://0.0.0.0:1234?overrun_nonfatal=1")
+    assert engine_url("udp://@:1234", "linux").startswith("udp://0.0.0.0:1234?overrun_nonfatal=1")
+    assert engine_url("udp://@:1234", "win32") == "udp://0.0.0.0:1234?timeout=10000000"
     assert "timeout=" in engine_url("udp://@239.1.1.1:1234") and engine_url("udp://@239.1.1.1:1234").startswith(
         "udp://239.1.1.1:1234?")
     assert engine_url("rtp://@:5004") == "rtp://0.0.0.0:5004"
-    assert engine_url("udp://0.0.0.0:1234?pkt_size=1316").startswith("udp://0.0.0.0:1234?pkt_size=1316&")
+    assert engine_url("udp://0.0.0.0:1234?pkt_size=1316", "darwin").startswith("udp://0.0.0.0:1234?pkt_size=1316&")
     assert engine_url("https://h.test/a.mp3") == "https://h.test/a.mp3"
     assert is_url("udp://@:1234") and not is_downloadable(Track("udp://@:1234"))
     assert Track("udp://@:1234").title == "UDP stream · port 1234"
