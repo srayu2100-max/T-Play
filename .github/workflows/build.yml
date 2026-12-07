@@ -114,13 +114,57 @@ jobs:
           done < .github/test-streams.txt
           exit $bad
 
-      - name: Package (Windows)
+      - name: Windows installer (Setup.exe) and portable zip
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path dist\T-Play -DestinationPath T-Play-Windows.zip
-      - name: Package (macOS)
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          python -c "from PIL import Image; Image.open('assets/icon.png').save('build/icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          $version = python -c "import tplay; print(tplay.__version__)"
+          iscc /Qp "/DMyAppVersion=$version" packaging\windows\T-Play.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          Move-Item installer\T-Play-Windows-Setup.exe T-Play-Windows-Setup.exe
+          Compress-Archive -Path dist\T-Play -DestinationPath T-Play-Windows-Portable.zip
+      - name: Check the Windows installer installs, plays and uninstalls
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process .\T-Play-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 20; throw "Setup exited with $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\T-Play"
+          if (-not (Test-Path "$dir\T-Play.exe")) { throw "T-Play.exe not installed in $dir" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\T-Play.lnk")) { throw "No Start menu shortcut" }
+          $s = Start-Process "$dir\T-Play.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "Installed app could not play (code $($s.ExitCode))" }
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\T-Play.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\T-Play.exe") { throw "Uninstall left T-Play.exe behind" }
+          echo "::notice title=Windows installer::Installed, played and uninstalled cleanly"
+      - name: macOS disk image (DMG)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/T-Play.app T-Play-macOS.zip
+        run: |
+          mkdir dmg
+          ditto dist/T-Play.app dmg/T-Play.app
+          ln -s /Applications dmg/Applications
+          for try in 1 2 3; do
+            hdiutil create -volname "T-Play" -srcfolder dmg -ov -format UDZO T-Play-macOS.dmg && break
+            sleep 10
+          done
+          test -f T-Play-macOS.dmg
+      - name: Check the DMG opens and its app plays
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach T-Play-macOS.dmg -nobrowse -readonly -mountpoint /tmp/tplay-dmg
+          test -L /tmp/tplay-dmg/Applications
+          /tmp/tplay-dmg/T-Play.app/Contents/MacOS/T-Play --smoke-test
+          echo "Built for: $(lipo -archs /tmp/tplay-dmg/T-Play.app/Contents/MacOS/T-Play)"
+          hdiutil detach /tmp/tplay-dmg
+          echo "::notice title=macOS DMG::Opens, contains T-Play.app and an Applications shortcut, app plays"
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |

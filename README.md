@@ -21,11 +21,11 @@ Created by Max (Aitthiphol Kamolsatian).
 
 Every change pushed to `main` is tested and built on Windows, macOS and Linux. To download a build: open the **Actions** tab, click the newest "Build T-Play" run with a green tick, and download from **Artifacts** at the bottom. To put the three downloads on the **Releases** page: Releases → **Draft a new release** → type a new tag such as `v0.3.0` → **Publish release**. About 10 minutes later the Windows, macOS and Linux files are attached to it automatically.
 
-| System | Download | How to start |
+| System | Download | How to install |
 |---|---|---|
-| Windows 10 / 11 (64-bit) | `T-Play-Windows` | Unzip, open the `T-Play` folder, double-click `T-Play.exe`. If Windows SmartScreen warns, choose **More info → Run anyway**. |
-| macOS 12 or newer | `T-Play-macOS` | Unzip and drag `T-Play.app` to Applications. The first time, right-click it and choose **Open**, then **Open** again (the app is not signed by Apple yet). |
-| Linux (64-bit) | `T-Play-Linux` | Extract, then run `./T-Play` in the folder. Run `./install-linux.sh` once to add it to your applications menu. |
+| Windows 10 / 11 (64-bit) | `T-Play-Windows-Setup.exe` | Double-click it and follow the steps. T-Play is added to the Start menu (and the desktop if you tick that box), and can be removed in **Settings → Apps**. If SmartScreen warns, choose **More info → Run anyway**. No administrator needed. `T-Play-Windows-Portable.zip` is the same app without installing. |
+| macOS 12 or newer, Apple Silicon (M1 or later) | `T-Play-macOS.dmg` | Double-click the DMG and drag **T-Play** onto **Applications**. The first time you open it, macOS blocks it because it is not signed by Apple: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to T-Play. |
+| Linux (64-bit) | `T-Play-Linux.tar.gz` | Extract, then run `./T-Play` in the folder. Run `./install-linux.sh` once to add it to your applications menu. |
 
 **From the code** (any of the three systems): install [Python 3.10 or newer](https://www.python.org/downloads/), then in a terminal inside this folder:
 
