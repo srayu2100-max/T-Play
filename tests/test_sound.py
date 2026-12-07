@@ -1,7 +1,6 @@
 """Sound features with the real engine: crossfade, loudness levelling, volume limit, play log."""
 
 import math
-import os
 import struct
 import time
 import wave
@@ -12,7 +11,6 @@ pytest.importorskip("PySide6")
 from PySide6 import QtWidgets
 
 from tplay import loudness, playlog
-from tplay.settings import Settings
 
 
 @pytest.fixture(scope="module")
