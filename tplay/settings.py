@@ -48,6 +48,7 @@ DEFAULTS = {
     "crossfade_s": 4,             # seconds songs overlap (0 = off); not for live streams
     "play_log": True,             # write what plays to a monthly CSV file
     "announce_duck": 20,          # music volume (%) while an announcement plays
+    "announcements": [],          # scheduled announcements and jingles (see schedule.clean_announcement)
     "telegram_on": False,
     "telegram_token": "",         # bot token from @BotFather (never exported)
     "telegram_chat": "",          # chat or group id
@@ -84,7 +85,7 @@ def config_dir():
 
 
 # What makes up a zone's schedule: planned from another computer and copied between zones.
-PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode")
+PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "announcements")
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version")

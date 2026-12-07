@@ -214,6 +214,10 @@ class MainWindow(QtWidgets.QMainWindow):
         from .talio import Connection
         self.talio = Connection(self)
         self.talio.restart()
+        self.announce_checked = self.clock()           # announcements due after this moment play
+        self.announce_timer = QtCore.QTimer(self)
+        self.announce_timer.timeout.connect(self.run_announcements)
+        self.announce_timer.start(5000)
         self.backup_timer = QtCore.QTimer(self)        # a copy of the settings every day
         self.backup_timer.timeout.connect(self.daily_backup)
         self.backup_timer.start(6 * 3600 * 1000)
@@ -1182,6 +1186,43 @@ class MainWindow(QtWidgets.QMainWindow):
             self.fade_started_for = self.plays
             self.next_track(auto=True, fade=True)
 
+    # ---- announcements ---------------------------------------------------------
+
+    def run_announcements(self):
+        """Play the announcements whose time has come (not while the venue is closed)."""
+        now = self.clock()
+        since, self.announce_checked = self.announce_checked, now
+        if now < since or (now - since).total_seconds() > 120:
+            return                      # the clock jumped or the computer slept: don't play a backlog
+        items = sc.due_announcements(since, now, self.settings["announcements"])
+        if not items:
+            return
+        _schedule_items, hours = self.schedule_state()
+        if hours is not None and not sc.is_open(now, hours):
+            return
+        self.play_announcement(items[-1])
+
+    def find_announcement(self, value):
+        """An announcement by id or name, or a sound file / link given directly."""
+        for item in sc.clean_announcements(self.settings["announcements"]):
+            if value in (item["id"], item["name"], str(item["id"])):
+                return item
+        if isinstance(value, str) and value.strip():
+            return {"name": os.path.basename(value.strip()) or value.strip(), "source": value.strip()}
+        raise ValueError("No announcement called %s." % value)
+
+    def play_announcement(self, item):
+        if not hasattr(self.player, "announce"):
+            return False
+        ok = self.player.announce(item["source"], self.settings["announce_duck"])
+        if ok:
+            self.statusBar().showMessage("Announcement: %s" % item["name"], 15000)
+            if self.settings["play_log"]:
+                from . import playlog
+                playlog.add(self.settings.directory, self.zone or "Main", item["name"], kind="announcement",
+                            source=item["source"], reason="announcement")
+        return ok
+
     def apply_limits(self):
         """The zone's volume limit applies to the sliders, the widget and remotes."""
         limit = self.settings["max_volume"]
@@ -1694,6 +1735,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.retry_timer.stop()
             self.queue, self.current, self.on_fallback = [Track(link, name)], 0, False
             self.play_index(0)
+        elif action == "announce":
+            self.play_announcement(self.find_announcement(value))
         elif action == "get_plan":
             return self.plan_data()
         elif action == "set_plan":
@@ -1757,7 +1800,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Another window changed this zone's schedule: read it again and act on it."""
         from .settings import Settings
         fresh = Settings(self.settings.directory)
-        for key in ("schedule", "schedule_on", "use_hours", "hours", "closed_mode"):
+        for key in PLAN_KEYS + ("announce_duck",):
             self.settings[key] = fresh[key]
         self.run_schedule(force=True)
         if self.pages.currentIndex() == self.PAGE_SCHEDULE:

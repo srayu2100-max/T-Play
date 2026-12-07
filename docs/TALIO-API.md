@@ -120,6 +120,7 @@ Anything else in `config` is ignored (Talio cannot change the network key, sound
 | `max_volume`, `volume` | int 0–100 | Volume limit and current volume. |
 | `crossfade_s` | int 0–12 | Seconds songs overlap (0 = off). |
 | `level_loudness` | bool | Play loud songs quieter. |
+| `announcements` | list | Announcement: `{"id", "name", "source" (sound file or link), "days" [0–6], "date" ("" or "YYYY-MM-DD"), "times": ["HH:MM", …]}`. Played over the music at those times (not while closed). |
 | `announce_duck` | int 0–100 | Music volume while an announcement plays. |
 | `outlet_name`, `business_type`, `business_name` | string | Shown in T-Play's zone controller. |
 | `zone_alerts`, `play_log` | bool | Warnings about silent zones; keeping the play log. |
@@ -138,6 +139,7 @@ returns `{"id", "ok", "error"}` in the next sync's `results`.
 | `play_playlist` | playlist name | Play one of the zone's playlists now. |
 | `play_stream` | link | Play a stream or file link now. |
 | `set_plan` | object with `schedule`, `schedule_on`, `use_hours`, `hours`, `closed_mode` | Replace the schedule only. |
+| `announce` | announcement name or id, or a sound file / link | Play it now over the music. |
 | `check_update` | — | Look for a new T-Play release now (installs it if automatic updates are on). |
 | `backup_now` | — | Copy the settings of every zone on that computer to its backups folder. |
 

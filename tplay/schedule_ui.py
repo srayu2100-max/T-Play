@@ -280,13 +280,16 @@ class SchedulePage(QtWidgets.QWidget):
         self.auto.toggled.connect(self.set_automatic)
         hours_button = text_button("Operating hours")
         hours_button.clicked.connect(self.edit_hours)
+        announcements = text_button("Announcements")
+        announcements.setToolTip("Messages or jingles at set times, played over the music")
+        announcements.clicked.connect(self.edit_announcements)
         one_off = text_button("One-off event")
         one_off.clicked.connect(lambda: self.edit_item(None, one_off=True))
         add = text_button("Add to schedule", primary=True)
         add.clicked.connect(lambda: self.edit_item(None))
         titles = vbox(label("SCHEDULE", "section"), label("Weekly schedule", "heading"), self.subtitle, spacing=6)
-        top = hbox(titles, None, hours_button, one_off, add, spacing=12)
-        for w in (hours_button, one_off, add):
+        top = hbox(titles, None, announcements, hours_button, one_off, add, spacing=12)
+        for w in (announcements, hours_button, one_off, add):
             top.setAlignment(w, Qt.AlignBottom)
 
         self.zone_only = label("", "appname")
@@ -620,6 +623,16 @@ class SchedulePage(QtWidgets.QWidget):
             return
         settings["schedule"] = [i for i in items if i["id"] != item_id]
         self.save_plan(settings)
+
+    def edit_announcements(self):
+        try:
+            settings = self.plan_settings()
+        except Exception:
+            return
+        dialog = AnnouncementsDialog(self, settings, self.plan_name(), self)
+        if dialog.exec() == QtWidgets.QDialog.Accepted:
+            dialog.apply()
+            self.save_plan(settings)
 
     def edit_hours(self):
         settings = self.plan_settings()
@@ -983,3 +996,180 @@ class CopyScheduleDialog(QtWidgets.QDialog):
 
     def chosen(self):
         return [box.property("zone") for box in self.boxes if box.isChecked()]
+
+
+class AnnouncementItemDialog(QtWidgets.QDialog):
+    """Add or change one announcement: a sound file or link, days and times."""
+
+    def __init__(self, item=None, parent=None, remote=False):
+        super().__init__(parent)
+        self.setWindowTitle("Change announcement" if item else "Add announcement")
+        self.setStyleSheet(style_sheet() + SCHEDULE_STYLE)
+        self.setFont(app_font())
+        self.setMinimumWidth(560)
+        item = item or {"name": "", "source": "", "days": list(range(7)), "times": []}
+        self.name = QtWidgets.QLineEdit(item["name"])
+        self.name.setPlaceholderText("e.g. Happy hour starts")
+        self.source = QtWidgets.QLineEdit(item["source"])
+        self.source.setPlaceholderText("Sound file path on that computer, or a link" if remote else
+                                       "Sound file, or a link")
+        browse = text_button("Browse")
+        browse.clicked.connect(self.browse)
+        browse.setVisible(not remote)
+        self.chips = []
+        for i, name in enumerate(sc.DAY_SHORT):
+            chip = QtWidgets.QPushButton(name)
+            chip.setObjectName("chip")
+            chip.setCheckable(True)
+            chip.setChecked(i in item["days"])
+            chip.toggled.connect(lambda _on: self.check())
+            self.chips.append(chip)
+        self.times = QtWidgets.QLineEdit(", ".join(item["times"]))
+        self.times.setPlaceholderText("e.g. 11:30, 17:00, 21:45")
+        self.times.textChanged.connect(lambda _t: self.check())
+        self.name.textChanged.connect(lambda _t: self.check())
+        self.source.textChanged.connect(lambda _t: self.check())
+        self.problem = label("", "muted", word_wrap=True)
+        self.ok = text_button("Save", primary=True)
+        self.ok.clicked.connect(self.accept)
+        cancel = text_button("Cancel")
+        cancel.clicked.connect(self.reject)
+        form = QtWidgets.QFormLayout()
+        form.setVerticalSpacing(12)
+        form.setHorizontalSpacing(16)
+        form.addRow(label("Name", "soft"), self.name)
+        form.addRow(label("Sound", "soft"), hbox(self.source, browse))
+        form.addRow(label("Days", "soft"), hbox(*self.chips, None, spacing=6))
+        form.addRow(label("Times", "soft"), self.times)
+        self.setLayout(vbox(label("Announcement", "heading"),
+                            label("The music goes down while it plays, then comes back up. Announcements do not "
+                                  "play while the venue is closed.", "soft", word_wrap=True),
+                            form, self.problem, hbox(None, cancel, self.ok, spacing=10),
+                            spacing=14, margins=(24, 24, 24, 24)))
+        self.check()
+
+    def browse(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Announcement sound", "",
+                                                        "Sound (*.mp3 *.m4a *.wav *.ogg *.flac *.aac *.opus);;All files (*)")
+        if path:
+            self.source.setText(path)
+            if not self.name.text().strip():
+                self.name.setText(os.path.splitext(os.path.basename(path))[0])
+
+    def result_item(self):
+        return {"name": self.name.text().strip() or os.path.basename(self.source.text().strip()),
+                "source": self.source.text().strip(), "date": "",
+                "days": [i for i, chip in enumerate(self.chips) if chip.isChecked()],
+                "times": [t.strip().zfill(5) for t in self.times.text().replace(";", ",").split(",") if t.strip()]}
+
+    def check(self):
+        item = dict(self.result_item(), id=1)
+        bad = [t for t in item["times"] if sc.minutes(t) is None or sc.minutes(t) >= 24 * 60]
+        if not item["source"]:
+            text = "Choose the sound to play."
+        elif bad:
+            text = "Times must look like 17:00 (not %s)." % ", ".join(bad)
+        elif not item["times"]:
+            text = "Type at least one time."
+        elif not item["days"]:
+            text = "Choose at least one day."
+        else:
+            text = ""
+        self.problem.setText(text)
+        self.ok.setEnabled(not text and sc.clean_announcement(item) is not None)
+
+
+class AnnouncementsDialog(QtWidgets.QDialog):
+    """All announcements of the zone being planned, and how far the music goes down."""
+
+    def __init__(self, page, settings, zone_name, parent=None):
+        super().__init__(parent)
+        self.page, self.settings = page, settings
+        self.remote = getattr(settings, "remote", False)
+        self.items = sc.clean_announcements(settings["announcements"])
+        self.setWindowTitle("Announcements")
+        self.setStyleSheet(style_sheet() + SCHEDULE_STYLE)
+        self.setFont(app_font())
+        self.setMinimumSize(720, 460)
+        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table.setObjectName("tracks")
+        self.table.setHorizontalHeaderLabels(["NAME", "DAYS", "TIMES", "", ""])
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self.table.setShowGrid(False)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        for col, width in ((1, 150), (2, 150), (3, 70), (4, 80)):
+            header.setSectionResizeMode(col, QtWidgets.QHeaderView.Fixed)
+            self.table.setColumnWidth(col, width)
+        self.empty = label("No announcements yet. Add one, e.g. “Happy hour starts” at 17:00 every day.", "muted",
+                           word_wrap=True)
+        self.duck = QtWidgets.QSpinBox()
+        self.duck.setRange(0, 80)
+        self.duck.setSuffix(" %")
+        self.duck.setFixedWidth(90)
+        try:
+            self.duck_owner = settings
+            self.duck.setValue(int(settings["announce_duck"]))
+        except KeyError:
+            self.duck.setValue(20)
+        add = text_button("Add announcement", primary=True)
+        add.clicked.connect(lambda: self.edit(None))
+        done = text_button("Done")
+        done.clicked.connect(self.accept)
+        self.setLayout(vbox(label("Announcements · %s" % zone_name, "heading"),
+                            label("Short messages or jingles at set times, played over the music.", "soft",
+                                  word_wrap=True),
+                            self.table, self.empty,
+                            hbox(label("Music volume during an announcement", "soft"), self.duck, None, add, done,
+                                 spacing=10),
+                            spacing=12, margins=(24, 24, 24, 24)))
+        self.fill()
+
+    def fill(self):
+        self.table.setRowCount(len(self.items))
+        for row, item in enumerate(self.items):
+            days = "Every day" if len(item["days"]) == 7 else ", ".join(sc.DAY_SHORT[d] for d in item["days"])
+            for col, text in enumerate((item["name"], days, ", ".join(item["times"]))):
+                cell = QtWidgets.QTableWidgetItem(text)
+                cell.setToolTip(item["source"] if col == 0 else text)
+                self.table.setItem(row, col, cell)
+            edit = text_button("Edit", name="link")
+            edit.clicked.connect(lambda _c=False, i=item["id"]: self.edit(i))
+            delete = text_button("Delete", name="link")
+            delete.setStyleSheet("color: #ff8a80;")
+            delete.clicked.connect(lambda _c=False, i=item["id"]: self.delete(i))
+            self.table.setCellWidget(row, 3, edit)
+            self.table.setCellWidget(row, 4, delete)
+        self.table.setVisible(bool(self.items))
+        self.empty.setVisible(not self.items)
+
+    def edit(self, item_id):
+        current = next((i for i in self.items if i["id"] == item_id), None)
+        dialog = AnnouncementItemDialog(current, self, remote=self.remote)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        new = dialog.result_item()
+        if current is None:
+            new["id"] = max([i["id"] for i in self.items] + [0]) + 1
+            self.items.append(new)
+        else:
+            new["id"] = current["id"]
+            self.items = [new if i["id"] == item_id else i for i in self.items]
+        self.items = sc.clean_announcements(self.items)
+        self.fill()
+
+    def delete(self, item_id):
+        self.items = [i for i in self.items if i["id"] != item_id]
+        self.fill()
+
+    def apply(self):
+        """Put the announcements into the planned settings (the caller saves them)."""
+        self.settings["announcements"] = self.items
+        try:
+            self.settings["announce_duck"] = self.duck.value()
+        except KeyError:
+            pass

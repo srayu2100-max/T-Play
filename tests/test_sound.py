@@ -122,3 +122,34 @@ def test_stream_never_crossfades(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_announcements_play_on_time_and_not_when_closed(qapp, tmp_path):
+    import datetime as dt
+    from test_netcontrol import make_window
+    win = make_window(tmp_path, "Bar")
+    try:
+        now = [dt.datetime(2026, 12, 7, 16, 59, 58)]                  # a Monday
+        win.clock = lambda: now[0]
+        win.announce_checked = now[0]
+        win.settings["announcements"] = [{"id": 1, "name": "Happy hour", "source": "/hh.mp3", "days": [0],
+                                          "times": ["17:00"]}]
+        win.settings["announce_duck"] = 15
+        now[0] += dt.timedelta(seconds=5)
+        win.run_announcements()
+        assert win.player.announced == [("/hh.mp3", 15)]
+        win.run_announcements()                                        # not twice
+        assert len(win.player.announced) == 1
+        win.settings.update({"use_hours": True, "hours": {str(d): ["18:00", "23:00"] for d in range(7)}})
+        win.settings["announcements"][0]["times"] = ["17:01"]
+        now[0] += dt.timedelta(seconds=60)
+        win.run_announcements()                                        # closed at 17:01: silent
+        assert len(win.player.announced) == 1
+        win.control_command("announce", "Happy hour")                  # by hand / from Talio: plays anyway
+        assert len(win.player.announced) == 2
+        with pytest.raises(ValueError):
+            win.control_command("announce", "")
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

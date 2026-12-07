@@ -203,3 +203,48 @@ def days_text(days):
 
 def end_text(end):
     return "24:00" if end == "00:00" else end
+
+
+# ---- announcements -------------------------------------------------------------
+# {"id", "name", "source" (sound file or link), "days" (0 = Monday), "date" ("" or YYYY-MM-DD), "times": ["HH:MM"]}
+
+def clean_announcement(item):
+    if not isinstance(item, dict):
+        return None
+    source = item.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return None
+    times = sorted({t for t in item.get("times", []) if isinstance(t, str) and minutes(t) is not None
+                    and minutes(t) < 24 * 60})
+    days = sorted({d for d in item.get("days", []) if isinstance(d, int) and 0 <= d <= 6})
+    date = item.get("date") or ""
+    if date:
+        try:
+            dt.date.fromisoformat(date)
+        except (TypeError, ValueError):
+            return None
+    if not times or not (days or date):
+        return None
+    return {"id": int(item.get("id") or 0), "name": str(item.get("name") or source).strip(),
+            "source": source.strip(), "days": days, "date": date, "times": times}
+
+
+def clean_announcements(items):
+    return [a for a in (clean_announcement(x) for x in (items or [])) if a]
+
+
+def due_announcements(since, now, items):
+    """Announcements with a time after `since` and up to `now` (both datetimes), in time order."""
+    due = []
+    day = since.date()
+    while day <= now.date():
+        for item in clean_announcements(items):
+            if (item["date"] and item["date"] != day.isoformat()) or \
+                    (not item["date"] and day.weekday() not in item["days"]):
+                continue
+            for text in item["times"]:
+                at = dt.datetime.combine(day, dt.time(minutes(text) // 60, minutes(text) % 60))
+                if since < at <= now:
+                    due.append((at, item))
+        day += dt.timedelta(days=1)
+    return [item for _at, item in sorted(due, key=lambda pair: pair[0])]

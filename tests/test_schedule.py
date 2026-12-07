@@ -81,3 +81,18 @@ def test_texts():
     assert sc.days_text([5, 6]) == "Weekend" and sc.days_text([0, 1, 2]) == "Mon–Wed"
     assert sc.days_text([0, 3]) == "Mon, Thu" and sc.end_text("00:00") == "24:00"
     assert [i["source"] for i in sc.items_on(0, WEEK)] == ["Morning focus", "https://h.test/lobby", "Night drive"]
+
+
+def test_announcements_are_due_on_time():
+    import datetime as dt
+    from tplay import schedule as sc
+    items = [{"id": 1, "name": "Happy hour", "source": "/x.mp3", "days": [0], "times": ["17:00", "11:00", "25:00"]},
+             {"id": 2, "name": "bad", "source": "", "days": [0], "times": ["10:00"]},
+             {"id": 3, "name": "Gala", "source": "/g.mp3", "days": [], "date": "2026-12-08", "times": ["00:00"]}]
+    assert [a["id"] for a in sc.clean_announcements(items)] == [1, 3]
+    assert sc.clean_announcements(items)[0]["times"] == ["11:00", "17:00"]
+    monday = dt.datetime(2026, 12, 7, 16, 59, 55)
+    assert [a["name"] for a in sc.due_announcements(monday, monday + dt.timedelta(seconds=10), items)] == ["Happy hour"]
+    assert sc.due_announcements(monday + dt.timedelta(seconds=10), monday + dt.timedelta(seconds=20), items) == []
+    midnight = dt.datetime(2026, 12, 7, 23, 59, 58)
+    assert [a["name"] for a in sc.due_announcements(midnight, midnight + dt.timedelta(seconds=5), items)] == ["Gala"]

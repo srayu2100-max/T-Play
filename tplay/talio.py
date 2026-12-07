@@ -25,9 +25,9 @@ POLL_SECONDS = 30
 # Settings Talio may set. Anything else in "config" is ignored.
 CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "closed_mode", "fallback_folder",
                "max_volume", "volume", "crossfade_s", "level_loudness", "announce_duck", "outlet_name",
-               "business_type", "business_name", "zone_alerts", "play_log")
+               "business_type", "business_name", "zone_alerts", "play_log", "announcements")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
-            "check_update", "backup_now")
+            "check_update", "backup_now", "announce")
 
 
 def secure(url):
