@@ -70,16 +70,39 @@ def launch(zone="", extra=(), popen=subprocess.Popen):
 
 
 def send(folder, message, timeout_ms=800):
-    """Send "show" or "quit" to the T-Play running on a settings folder. True if one was running."""
+    """Send "show", "quit" or "ping" to the T-Play running on a settings folder. True if one was running.
+    Waits until that copy has read the message (it then hangs up), so nothing is lost on any system."""
     from PySide6 import QtNetwork
     socket = QtNetwork.QLocalSocket()
     socket.connectToServer(instance_name(folder))
     if not socket.waitForConnected(timeout_ms):
         return False
-    socket.write(message.encode("utf-8"))
+    socket.write((message + "\n").encode("utf-8"))
     socket.waitForBytesWritten(timeout_ms)
-    socket.disconnectFromServer()
+    if socket.state() == QtNetwork.QLocalSocket.ConnectedState:
+        socket.waitForDisconnected(max(timeout_ms, 2000))
+    socket.abort()
     return True
+
+
+def serve(server, on_message):
+    """Answer messages sent with send(): call on_message(text) for each, then hang up."""
+    def on_connection():
+        while server.hasPendingConnections():
+            socket = server.nextPendingConnection()
+            buffer = bytearray()
+
+            def read(socket=socket, buffer=buffer):
+                buffer.extend(bytes(socket.readAll()))
+                if b"\n" in buffer:
+                    text = bytes(buffer).split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+                    socket.disconnectFromServer()
+                    on_message(text)
+            socket.readyRead.connect(read)
+            socket.disconnected.connect(socket.deleteLater)
+            if socket.bytesAvailable():
+                read()
+    server.newConnection.connect(on_connection)
 
 
 def running_zones(base=None):

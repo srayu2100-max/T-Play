@@ -63,9 +63,9 @@ def single_instance(config_dir):
     socket = QtNetwork.QLocalSocket()
     socket.connectToServer(name)
     if socket.waitForConnected(500):
-        socket.write(b"show")
-        socket.waitForBytesWritten(500)
-        socket.disconnectFromServer()
+        socket.abort()
+        from .zones import send
+        send(config_dir, "show")
         return None
     QtNetwork.QLocalServer.removeServer(name)  # left behind if T-Play crashed
     server = QtNetwork.QLocalServer()
@@ -162,21 +162,12 @@ def main(argv=None):
     player = Player()
     window = MainWindow(settings, player, autoplay=args.autoplay)
 
-    def on_message():
-        socket = server.nextPendingConnection()
-        if socket is None:
-            return
-
-        def handle():
-            message = bytes(socket.readAll()).decode("utf-8", "replace").strip()
-            if message == "show":
-                window.show_window()
-            elif message == "quit":
-                window.quit()
-        socket.readyRead.connect(handle)
-        if socket.bytesAvailable():
-            handle()
-    server.newConnection.connect(on_message)
+    def on_message(message):
+        if message == "show":
+            window.show_window()
+        elif message == "quit":
+            window.quit()
+    zones.serve(server, on_message)
 
     if sys.platform == "darwin":
         # Clicking T-Play in the Dock while it plays from the menu bar shows the window again.

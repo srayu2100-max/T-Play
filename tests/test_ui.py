@@ -558,19 +558,21 @@ def test_zone_window_shows_its_name(app, tmp_path):
 def test_running_copies_answer_show_and_quit_messages(app, tmp_path):
     from tplay import zones
     from tplay.__main__ import single_instance
+    import threading
     server = single_instance(str(tmp_path))
     received = []
-
-    def on_connection():
-        socket = server.nextPendingConnection()
-        socket.readyRead.connect(lambda: received.append(bytes(socket.readAll()).decode()))
-    server.newConnection.connect(on_connection)
-    assert zones.send(str(tmp_path), "quit")
-    for _ in range(100):
+    zones.serve(server, received.append)
+    # send() waits for the answer, so it runs on another thread while this one keeps T-Play's events going.
+    results = []
+    sender = threading.Thread(target=lambda: results.append(zones.send(str(tmp_path), "quit", 3000)))
+    sender.start()
+    from PySide6 import QtCore
+    clock = QtCore.QElapsedTimer()
+    clock.start()
+    while (sender.is_alive() or not received) and clock.elapsed() < 10000:
         app.processEvents()
-        if received:
-            break
-    assert received == ["quit"]
+    sender.join(5)
+    assert received == ["quit"] and results == [True]
     assert not zones.send(str(tmp_path / "nobody"), "show")
     server.close()
 
