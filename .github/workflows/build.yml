@@ -15,6 +15,7 @@ on:
 
 jobs:
   test:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +52,7 @@ jobs:
 
   build:
     needs: test
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -161,10 +163,12 @@ jobs:
           echo "::notice title=Windows installer::Installed, played and uninstalled cleanly"
       - name: Check automatic update (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 10
         shell: pwsh
         env:
           TPLAY_UPDATE_API: http://127.0.0.1:8765/release.json
           TPLAY_PRETEND_VERSION: "0.0.1"
+          TPLAY_NO_RELAUNCH: "1"
         run: |
           $env:TPLAY_HOME = Join-Path $env:RUNNER_TEMP "tplay-home"
           New-Item -ItemType Directory -Force $env:TPLAY_HOME, feed | Out-Null
@@ -175,7 +179,9 @@ jobs:
           Copy-Item T-Play-Windows-Setup.exe feed\
           $server = Start-Process python -ArgumentList 'packaging/fake_release.py','feed/T-Play-Windows-Setup.exe','8765' -PassThru
           Start-Sleep 3
-          $u = Start-Process "$dir\T-Play.exe" -ArgumentList '--update-now' -Wait -PassThru
+          # WaitForExit waits for this process only (Start-Process -Wait would also wait for the installer it starts).
+          $u = Start-Process "$dir\T-Play.exe" -ArgumentList '--update-now' -PassThru
+          $u.WaitForExit()
           if ($u.ExitCode -ne 0) { throw "--update-now exited with $($u.ExitCode)" }
           $log = "$env:TPLAY_HOME\update.log"
           for ($i = 0; $i -lt 120; $i++) {
@@ -222,7 +228,8 @@ jobs:
           cp T-Play-macOS.dmg feed/
           python packaging/fake_release.py feed/T-Play-macOS.dmg 8765 &
           sleep 2
-          /tmp/apps/T-Play.app/Contents/MacOS/T-Play --update-now
+          out=$(/tmp/apps/T-Play.app/Contents/MacOS/T-Play --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (macOS)::/'; exit 1; }
+          echo "$out"
           for i in $(seq 1 90); do grep -q -e installed -e failed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
           cat "$TPLAY_HOME/update.log"
           grep -q installed "$TPLAY_HOME/update.log"
@@ -247,7 +254,8 @@ jobs:
           cp T-Play-Linux.tar.gz feed/
           python packaging/fake_release.py feed/T-Play-Linux.tar.gz 8765 &
           sleep 2
-          /tmp/old/T-Play/T-Play --update-now
+          out=$(/tmp/old/T-Play/T-Play --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (Linux)::/'; exit 1; }
+          echo "$out"
           for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
           cat "$TPLAY_HOME/update.log"
           grep -q installed "$TPLAY_HOME/update.log"
