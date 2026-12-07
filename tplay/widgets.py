@@ -363,7 +363,16 @@ class ArtTile(QtWidgets.QLabel):
         self.setAccessibleName("Cover art")
         self.show_image(None)
 
+    def set_size(self, size):
+        """Change the tile's size, keeping its picture."""
+        if size != self.tile:
+            self.tile = size
+            self.radius = max(8, size // 20)
+            self.setFixedSize(size, size)
+            self.show_image(self.image)
+
     def show_image(self, image):
+        self.image = image
         scale = 2
         canvas = QtGui.QPixmap(self.tile * scale, self.tile * scale)
         canvas.fill(Qt.transparent)

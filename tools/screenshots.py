@@ -87,8 +87,11 @@ def main(folder):
         dialog.show()
         shot(dialog, name)
         dialog.close()
-    window.resize(1060, 640)
+    window.resize(960, 600)
     shot(window, "8-main-small-window")
+    window.show_now_playing()
+    shot(window, "9-now-playing-small-window")
+    window.show_library()
     window.quitting = True
     window.widget.close()
     window.close()

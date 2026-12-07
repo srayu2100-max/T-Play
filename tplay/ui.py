@@ -166,7 +166,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowIcon(app_icon())
         self.setFont(app_font())
         self.resize(1280, 860)
-        self.setMinimumSize(1060, 640)
+        self.setMinimumSize(960, 600)   # fits a 1024 x 768 screen
         self.setStyleSheet(style_sheet())
         self._build()
         self.player.set_volume(settings["volume"])
@@ -606,6 +606,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange_top(self.pages.width() < 1000)
+        # Now playing: the artwork shrinks in a short window so the title and controls still fit.
+        self.art.set_size(max(160, min(320, self.height() - 470)))
 
     def show_page(self, index):
         self.show_library()
