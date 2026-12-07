@@ -427,10 +427,26 @@ def test_real_player_receives_udp_and_rtp(app, protocol, muxer):
     ffmpeg = _ffmpeg()
     if not ffmpeg:
         pytest.skip("no stream sender (ffmpeg) available")
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1] & ~1          # RTP wants an even port
-    sock.close()
+    def free_pair():
+        """An even UDP port whose next port is free too (RTP uses both)."""
+        for _ in range(50):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.bind(("0.0.0.0", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            if port % 2:
+                continue
+            try:
+                for candidate in (port, port + 1):
+                    check = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    check.bind(("0.0.0.0", candidate))
+                    check.close()
+                return port
+            except OSError:
+                continue
+        pytest.skip("no free UDP port pair")
+
+    port = free_pair()
     player = Player()
     player.set_volume(0)
     player.play("%s://@:%d" % (protocol, port))
