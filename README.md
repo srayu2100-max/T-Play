@@ -62,7 +62,7 @@ All of T-Play's code is in this repository. Decoding the audio formats uses the 
 
 ## About
 
-T-Play is part of the **Talio Enterprise Suite**. It is free to use after approval by email from Aitthiphol Kamolsatian.
+T-Play is part of the **Talio Enterprise Suite**. It is free to use.
 
 T-Play is created by Max (Aitthiphol Kamolsatian). Contact: [srayu2100@gmail.com](mailto:srayu2100@gmail.com)
 

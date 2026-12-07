@@ -61,7 +61,7 @@ def server():
 def values(port, **changes):
     data = {"email_on": True, "email_to": "owner@example.com, manager@example.com", "smtp_host": "127.0.0.1",
             "smtp_port": port, "smtp_security": "none", "smtp_user": "alerts@example.com",
-            "smtp_password": "app-pass"}
+            "smtp_password": "app-pass", "smtp_from": ""}
     data.update(changes)
     return data
 
@@ -90,3 +90,17 @@ def test_ready_and_recipients():
     assert mailer.recipients("a@x.com; b@y.com, junk") == ["a@x.com", "b@y.com"]
     assert mailer.ready(values(25)) and not mailer.ready(values(25, email_on=False))
     assert not mailer.ready(values(25, smtp_user=""))
+
+
+def test_talio_sends_from_its_own_address(server):
+    mailer.send(values(server, smtp_user="api_token", smtp_from="noreply@talioenterprisesuite.cloud"), "x", "y")
+    assert "From: T-Play <noreply@talioenterprisesuite.cloud>" in FakeSMTP.received[0]
+    assert mailer.PROVIDERS["talio"][1:6] == ("smtp.mx.cloudflare.net", 465, "ssl", "api_token",
+                                              "noreply@talioenterprisesuite.cloud")
+
+
+def test_talio_is_the_default(tmp_path):
+    from tplay.settings import Settings
+    settings = Settings(str(tmp_path))
+    assert settings["email_provider"] == "talio" and settings["smtp_host"] == "smtp.mx.cloudflare.net"
+    assert settings["smtp_port"] == 465 and settings["smtp_security"] == "ssl" and settings["smtp_user"] == "api_token"

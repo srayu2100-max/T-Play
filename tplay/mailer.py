@@ -10,11 +10,33 @@ from .net import ssl_context
 
 SECURITY = ("starttls", "ssl", "none")      # port 587, port 465, plain (only for a server inside the network)
 
+# Ready-made mail services: name -> (label, server, port, security, user name, from address, password hint).
+# The password or token itself is never stored here: it is typed into Settings on each computer.
+PROVIDERS = {
+    "talio": ("Talio Enterprise Suite", "smtp.mx.cloudflare.net", 465, "ssl", "api_token",
+              "noreply@talioenterprisesuite.cloud", "The Talio API token"),
+    "gmail": ("Gmail", "smtp.gmail.com", 587, "starttls", "", "",
+              "An app password: Google account → Security → 2-Step Verification → App passwords"),
+    "outlook": ("Outlook / Microsoft 365", "smtp.office365.com", 587, "starttls", "", "",
+                "The account's password (or app password)"),
+    "other": ("Other mail server", "", 587, "starttls", "", "", "The password for that account"),
+}
+
 
 def ready(settings):
     """True when email alerts are on and filled in enough to send."""
     return bool(settings["email_on"] and settings["email_to"].strip() and settings["smtp_host"].strip()
-                and settings["smtp_user"].strip())
+                and (settings["smtp_user"].strip() or settings["smtp_from"].strip()))
+
+
+def sender(settings):
+    """The address alerts come from: the From address, or the user name when that is an address."""
+    try:
+        sent_from = str(settings["smtp_from"]).strip()
+    except KeyError:
+        sent_from = ""
+    user = settings["smtp_user"].strip()
+    return sent_from or (user if "@" in user else "")
 
 
 def recipients(text):
@@ -30,7 +52,10 @@ def send(settings, subject, body, timeout=20):
     user, password = settings["smtp_user"].strip(), settings["smtp_password"]
     security = settings["smtp_security"] if settings["smtp_security"] in SECURITY else "starttls"
     message = EmailMessage()
-    message["From"] = "%s <%s>" % (APP_NAME, user) if "@" in user else user
+    from_address = sender(settings)
+    if not from_address:
+        raise ValueError("Type the address the alerts should come from.")
+    message["From"] = "%s <%s>" % (APP_NAME, from_address)
     message["To"] = ", ".join(to)
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=True)
@@ -46,9 +71,10 @@ def send(settings, subject, body, timeout=20):
                 server.starttls(context=ssl_context())
             if password:
                 server.login(user, password)
-            server.send_message(message, from_addr=user if "@" in user else to[0], to_addrs=to)
+            server.send_message(message, from_addr=from_address, to_addrs=to)
     except smtplib.SMTPAuthenticationError:
-        raise RuntimeError("The email account or app password was not accepted. For Gmail, use an app password "
-                           "(Google account → Security → App passwords), not your normal password.")
+        raise RuntimeError("The mail server did not accept the user name or password. For Talio, use the API "
+                           "token; for Gmail, an app password (Google account → Security → App passwords), not "
+                           "your normal password.")
     except (OSError, smtplib.SMTPException) as error:
         raise RuntimeError("Could not send email: %s" % (error or error.__class__.__name__))

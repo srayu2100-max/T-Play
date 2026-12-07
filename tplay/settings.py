@@ -30,11 +30,13 @@ DEFAULTS = {
     "zone_alerts": True,          # warn on the zone controller computer when a zone goes silent or offline
     "email_on": False,            # also email those warnings
     "email_to": "",               # who gets them (several: separate with commas)
-    "smtp_host": "smtp.gmail.com",
-    "smtp_port": 587,
-    "smtp_security": "starttls",  # "starttls" (587), "ssl" (465) or "none"
-    "smtp_user": "",              # the account T-Play sends from
-    "smtp_password": "",          # its app password
+    "email_provider": "talio",    # "talio", "gmail", "outlook" or "other" (see mailer.PROVIDERS)
+    "smtp_host": "smtp.mx.cloudflare.net",
+    "smtp_port": 465,
+    "smtp_security": "ssl",       # "starttls" (587), "ssl" (465) or "none"
+    "smtp_user": "api_token",     # user name for the mail server
+    "smtp_from": "noreply@talioenterprisesuite.cloud",   # the address the alerts come from
+    "smtp_password": "",          # password, app password or API token (typed on each computer, never exported)
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,

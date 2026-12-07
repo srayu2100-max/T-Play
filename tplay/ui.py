@@ -1978,11 +1978,19 @@ class SettingsDialog(QtWidgets.QDialog):
         self.email_on.setChecked(settings["email_on"])
         self.email_to = QtWidgets.QLineEdit(settings["email_to"])
         self.email_to.setPlaceholderText("you@example.com")
+        from .mailer import PROVIDERS
+        self.email_provider = QtWidgets.QComboBox()
+        for key, preset in PROVIDERS.items():
+            self.email_provider.addItem(preset[0], key)
+        self.email_provider.setCurrentIndex(max(0, self.email_provider.findData(settings["email_provider"])))
+        self.email_provider.activated.connect(lambda _i: self.use_provider(self.email_provider.currentData()))
         self.smtp_user = QtWidgets.QLineEdit(settings["smtp_user"])
         self.smtp_user.setPlaceholderText("alerts.account@gmail.com")
+        self.smtp_from = QtWidgets.QLineEdit(settings["smtp_from"])
+        self.smtp_from.setPlaceholderText("Same as the user name")
         self.smtp_password = QtWidgets.QLineEdit(settings["smtp_password"])
         self.smtp_password.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.smtp_password.setPlaceholderText("App password")
+        self.password_hint = label("", "muted", word_wrap=True)
         self.smtp_host = QtWidgets.QLineEdit(settings["smtp_host"])
         self.smtp_port = QtWidgets.QSpinBox()
         self.smtp_port.setRange(1, 65535)
@@ -1995,10 +2003,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.smtp_security.setCurrentIndex(max(0, self.smtp_security.findData(settings["smtp_security"])))
         self.smtp_security.activated.connect(
             lambda _i: self.smtp_port.setValue({"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security.currentData()]))
-        for field in (self.email_to, self.smtp_user, self.smtp_password, self.smtp_host):
+        for field in (self.email_to, self.smtp_user, self.smtp_from, self.smtp_password, self.smtp_host):
             field.setMaximumWidth(260)
         test_email = text_button("Send test email")
         test_email.clicked.connect(self.send_test_email)
+        hint = PROVIDERS.get(settings["email_provider"], PROVIDERS["other"])[6]
+        self.smtp_password.setPlaceholderText(hint.split(":")[0])
+        self.password_hint.setText(hint + ". Kept only on this computer, never exported.")
         export = text_button("Export settings…")
         export.setToolTip("Save playlists, schedule and settings to a file, to back up or set up another computer")
         export.clicked.connect(self.export_settings)
@@ -2023,7 +2034,10 @@ class SettingsDialog(QtWidgets.QDialog):
             words = label(text, word_wrap=True)
             if not controls[0].isEnabled():
                 words.setStyleSheet("color: #6e6e73;")
-            hint = label(note, "muted", word_wrap=True) if note else None
+            if note == "password_hint":      # a note that changes with the chosen mail service
+                hint = self.password_hint
+            else:
+                hint = label(note, "muted", word_wrap=True) if note else None
             if hint:
                 hint.setStyleSheet("font-size: 12px;")
             text_part = QtWidgets.QWidget()
@@ -2081,13 +2095,13 @@ class SettingsDialog(QtWidgets.QDialog):
                      row("Also email me these warnings", self.email_on,
                          note="And again when the zone plays again. Needs this computer to stay on."),
                      row("Send alerts to", self.email_to, note="Several addresses: separate them with commas."),
-                     row("Send from (email account)", self.smtp_user,
-                         note="An account T-Play may send from. A separate Gmail account works well."),
-                     row("App password", self.smtp_password,
-                         note="For Gmail: Google account → Security → 2-Step Verification on → App passwords. "
-                              "Kept only on this computer, never exported."),
-                     row("Mail server", self.smtp_host, self.smtp_port,
-                         note="Gmail: smtp.gmail.com, 587. Outlook/Microsoft 365: smtp.office365.com, 587."),
+                     row("Send with", self.email_provider,
+                         note="Talio Enterprise Suite needs only its API token below. Choosing a service fills in "
+                              "the server for you."),
+                     row("Password or API token", self.smtp_password, note="password_hint"),
+                     row("User name", self.smtp_user),
+                     row("Alerts come from", self.smtp_from),
+                     row("Mail server", self.smtp_host, self.smtp_port),
                      row("Security", self.smtp_security, test_email),
                      spacing=0)
         backup = vbox(label("BACKUP", "section"),
@@ -2118,8 +2132,22 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def email_values(self):
         return {"email_to": self.email_to.text().strip(), "smtp_user": self.smtp_user.text().strip(),
+                "email_provider": self.email_provider.currentData(), "smtp_from": self.smtp_from.text().strip(),
                 "smtp_password": self.smtp_password.text(), "smtp_host": self.smtp_host.text().strip(),
                 "smtp_port": self.smtp_port.value(), "smtp_security": self.smtp_security.currentData()}
+
+    def use_provider(self, key):
+        """Fill in the server settings of a ready-made mail service."""
+        from .mailer import PROVIDERS
+        _name, host, port, security, user, sent_from, hint = PROVIDERS[key]
+        if key != "other":
+            self.smtp_host.setText(host)
+            self.smtp_port.setValue(port)
+            self.smtp_security.setCurrentIndex(max(0, self.smtp_security.findData(security)))
+            self.smtp_user.setText(user)
+            self.smtp_from.setText(sent_from)
+        self.smtp_password.setPlaceholderText(hint.split(":")[0])
+        self.password_hint.setText(hint + ". Kept only on this computer, never exported.")
 
     def send_test_email(self):
         from . import mailer
