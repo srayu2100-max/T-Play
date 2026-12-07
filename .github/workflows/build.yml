@@ -24,8 +24,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Linux display and sound libraries
@@ -45,8 +45,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Linux display and sound libraries
@@ -77,6 +77,31 @@ jobs:
         if: runner.os == 'Linux'
         run: dist/T-Play/T-Play --smoke-test
 
+      # Live check of the hotel streams with the built app. A station being down is reported but does not stop the build.
+      - name: Check the test streams (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($u in Get-Content .github/test-streams.txt) {
+            if (-not $u.Trim()) { continue }
+            $p = Start-Process -FilePath dist\T-Play\T-Play.exe -ArgumentList '--smoke-test', $u -Wait -PassThru
+            if ($p.ExitCode -eq 0) { echo "::notice title=Stream plays (Windows)::$u" } else { echo "::error title=Stream failed (Windows)::$u"; $bad++ }
+          }
+          exit $bad
+      - name: Check the test streams (macOS and Linux)
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        run: |
+          app=dist/T-Play/T-Play; [ "$RUNNER_OS" = macOS ] && app=dist/T-Play.app/Contents/MacOS/T-Play
+          bad=0
+          while read -r u; do
+            [ -z "$u" ] && continue
+            if "$app" --smoke-test "$u"; then echo "::notice title=Stream plays ($RUNNER_OS)::$u"; else echo "::error title=Stream failed ($RUNNER_OS)::$u"; bad=$((bad+1)); fi
+          done < .github/test-streams.txt
+          exit $bad
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -90,7 +115,7 @@ jobs:
           cp packaging/t-play.desktop packaging/install-linux.sh assets/icon.png dist/T-Play/
           tar -czf T-Play-Linux.tar.gz -C dist T-Play
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: T-Play-${{ runner.os }}
           path: T-Play-*.*
@@ -102,9 +127,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: T-Play-*.*

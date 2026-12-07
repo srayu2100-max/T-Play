@@ -10,6 +10,7 @@ Created by Max (Aitthiphol Kamolsatian).
 - Adds songs from files, folders, links, and M3U / M3U8 / PLS / XSPF playlists, local or on the web.
 - Saves linked songs to disk before they are needed, so playback continues without internet. The cache has a size limit and removes the least recently played songs first.
 - Skips songs that fail, and switches to a fallback folder if nothing in the queue can play.
+- Plays internet radio and background-music streams (Shoutcast / Icecast), shows the station name and the song now playing, and reconnects on its own if a stream drops (after 3 s, then 6, 12, … up to every 60 s). A dropped stream reconnects to the same stream, so each zone keeps its own music.
 - Remembers the queue, and can start playing as soon as it opens.
 - Can open itself when you log in (Settings → "Open T-Play when I log in").
 - Keeps playing when its window is closed. It stays in the system tray / menu bar; Quit is in that menu.
@@ -33,7 +34,7 @@ pip install -r requirements.txt
 python -m tplay
 ```
 
-Options: `--autoplay` starts playing the saved queue at once; `--background` starts without opening the window; `--smoke-test` checks that playback works and exits.
+Options: `--autoplay` starts playing the saved queue at once; `--background` starts without opening the window; `--smoke-test` checks that playback works and exits, and `--smoke-test <link>` plays that file or stream for 5 seconds as a check.
 
 On Linux, the system needs PulseAudio or PipeWire for sound and the libva library (both standard on Ubuntu, Fedora, Mint and most desktops). If T-Play says its audio engine could not start, on Ubuntu or Debian run `sudo apt install libva2 libva-drm2 libpulse0`.
 

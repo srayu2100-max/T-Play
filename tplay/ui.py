@@ -9,7 +9,7 @@ from dataclasses import asdict
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import APP_NAME, AUTHOR, __version__, autostart
+from . import APP_NAME, AUTHOR, __version__, autostart, icy
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, scan_folder, title_from
 
@@ -64,6 +64,7 @@ class Signals(QtCore.QObject):
     progress = QtCore.Signal(str, int)      # url, percent downloaded
     downloaded = QtCore.Signal(str, bool)   # url, success
     loaded = QtCore.Signal(list, str)       # tracks, error message
+    stream_info = QtCore.Signal(str, dict)  # stream link, {station, song}
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -76,6 +77,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signals.progress.connect(self.on_progress)
         self.signals.downloaded.connect(self.on_downloaded)
         self.signals.loaded.connect(self.on_loaded)
+        self.signals.stream_info.connect(self.on_stream_info)
         self.downloader = Downloader(self.cache, self.signals.progress.emit, self.signals.downloaded.emit)
 
         self.queue = []
@@ -95,6 +97,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.artwork = 0          # id of the cover image shown on the Now playing screen
         self.quitting = False
         self.tray = None
+        self.now_song = ""        # song a radio stream says is playing
+        self.info_source = ""     # stream that now_song belongs to
+        self.retry_delay = 3      # seconds before reconnecting a dropped stream; doubles to 60
+        self.retry_timer = QtCore.QTimer(self)
+        self.retry_timer.setSingleShot(True)
+        self.retry_timer.timeout.connect(lambda: self.play_index(self.current))
+        self.info_timer = QtCore.QTimer(self)
+        self.info_timer.timeout.connect(self.request_stream_info)
+        self.info_timer.start(30000)
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -353,6 +364,8 @@ class MainWindow(QtWidgets.QMainWindow):
         track = self.queue[self.current] if self.queue else None
         title = track.title if track else "Nothing playing"
         artist = " — ".join(p for p in (track.artist, track.album) if p) if track else ""
+        if track and self.is_live(track) and self.now_song:
+            artist = "Now: " + self.now_song
         self.now_title.setText(title)
         self.now_artist.setText(artist)
         self.bar_title.setText(title + ("\n" + artist if artist else ""))
@@ -421,6 +434,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.add_source(folder)
 
     def clear_queue(self):
+        self.retry_timer.stop()
         self.player.stop()
         self.active = False
         self.queue, self.current, self.on_fallback = [], 0, False
@@ -440,10 +454,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self.downloader.request(track.source):
                     self.progress[track.source] = 0
 
+    def is_live(self, track):
+        """A radio-style stream: a link with no file to download."""
+        return is_url(track.source) and not is_downloadable(track)
+
     def play_index(self, index):
         if not self.queue:
             return
+        self.retry_timer.stop()
         self.current = index % len(self.queue)
+        if self.queue[self.current].source != self.info_source:
+            self.now_song = ""
         track = self.queue[self.current]
         source = track.source
         if is_downloadable(track) and self.cache.has(source):
@@ -457,6 +478,42 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_downloads()
         self.save_queue()
         self.refresh()
+        self.request_stream_info()
+
+    def request_stream_info(self):
+        """Look up a live stream's station name and current song in the background."""
+        if not self.queue or not self.active:
+            return
+        track = self.queue[self.current]
+        if not self.is_live(track):
+            return
+        self.info_source = track.source
+        url = track.source
+        threading.Thread(target=lambda: self.signals.stream_info.emit(url, icy.fetch(url)), daemon=True).start()
+
+    def on_stream_info(self, url, info):
+        if not self.queue or self.queue[self.current].source != url:
+            return
+        changed = False
+        for track in self.queue:
+            if track.source == url and info.get("station") and track.title == title_from(track.source):
+                track.title, changed = info["station"], True
+        song = info.get("song", "")
+        if song != self.now_song:
+            self.now_song, changed = song, True
+        if changed:
+            self.save_queue()
+            self.refresh()
+
+    def retry_stream(self):
+        """A live stream dropped or would not connect: try the same stream again, waiting longer each time."""
+        self.player.stop()
+        self.active = False
+        delay = self.retry_delay
+        self.retry_delay = min(60, self.retry_delay * 2)
+        self.play_button.setText("Play")
+        self.buffer_label.setText("Stream lost. Reconnecting in %d s…" % delay)
+        self.retry_timer.start(delay * 1000)
 
     def set_artwork(self, image):
         """Show a song's cover image, or the empty placeholder for None."""
@@ -520,6 +577,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def toggle_play(self):
         if not self.queue:
             return
+        if self.retry_timer.isActive():
+            # Pressed while waiting to reconnect: stop trying until Play is pressed again.
+            self.retry_timer.stop()
+            self.buffer_label.setText("")
+            return
         if not self.active:
             self.play_index(self.current)
         elif self.player.is_playing():
@@ -560,13 +622,19 @@ class MainWindow(QtWidgets.QMainWindow):
     def tick(self):
         if not self.active:
             return
-        if self.player.failed():
+        live = bool(self.queue) and self.is_live(self.queue[self.current])
+        if live and (self.player.failed() or self.player.ended()):
+            # A hotel zone or radio station should stay on its own stream, so reconnect it.
+            self.retry_stream()
+        elif self.player.failed():
             self.handle_error()
         elif self.player.ended():
             self.next_track(auto=True)
         else:
             if self.player.is_playing():
                 self.errors_in_row = 0
+                if self.player.time_ms() > 10000:
+                    self.retry_delay = 3
                 self.apply_meta()
             if is_url(self.played_source):
                 self.buffer_label.setText("Stream buffer: %d%%" % self.player.buffer_percent())

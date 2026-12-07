@@ -176,3 +176,54 @@ def test_built_in_player_reads_and_finishes_a_real_file(app, tmp_path):
     while not player.failed() and clock.elapsed() < 5000:
         app.processEvents()
     assert player.failed()
+
+
+@pytest.fixture
+def radio(app, tmp_path):
+    settings = Settings(str(tmp_path / "config"))
+    settings["autoplay_on_start"] = False
+    settings["queue"] = [{"source": "https://muxu.test/proxy/rpvspa?mp=/stream"},
+                         {"source": "https://muxu.test/proxy/rpvpoo?mp=/stream"}]
+    win = MainWindow(settings, FakePlayer())
+    win.info_timer.stop()
+    yield win
+    win.timer.stop()
+    win.retry_timer.stop()
+    win.quitting = True
+    win.close()
+
+
+def test_dropped_stream_reconnects_to_the_same_stream(radio):
+    radio.play_index(0)
+    assert radio.table.item(0, 4).text() == "Live stream"
+    for expected_delay in (3, 6, 12):
+        radio.player.state = "failed"
+        radio.tick()
+        assert radio.retry_timer.isActive() and radio.retry_timer.interval() == expected_delay * 1000
+        assert "Reconnecting in %d s" % expected_delay in radio.buffer_label.text()
+        radio.retry_timer.timeout.emit()                 # the wait is over
+        assert radio.current == 0 and radio.player.played[-1].endswith("rpvspa?mp=/stream")
+    radio.player.state = "ended"                          # the server closed the stream
+    radio.tick()
+    assert radio.retry_timer.isActive() and radio.current == 0
+
+
+def test_pressing_play_while_reconnecting_stops_trying(radio):
+    radio.play_index(0)
+    radio.player.state = "failed"
+    radio.tick()
+    radio.toggle_play()
+    assert not radio.retry_timer.isActive() and not radio.active
+
+
+def test_station_name_and_song_are_shown(radio):
+    radio.play_index(0)
+    radio.on_stream_info("https://muxu.test/proxy/rpvspa?mp=/stream",
+                         {"station": "La Résidence Phou Vao Luang Prabang - Spa", "song": "Ariel Kalma - Saxanza"})
+    assert radio.queue[0].title == "La Résidence Phou Vao Luang Prabang - Spa"
+    assert radio.now_title.text() == "La Résidence Phou Vao Luang Prabang - Spa"
+    assert radio.now_artist.text() == "Now: Ariel Kalma - Saxanza"
+    radio.on_stream_info("https://muxu.test/proxy/rpvpoo?mp=/stream", {"station": "Lobby"})  # not playing: ignored
+    assert radio.queue[1].title == "rpvpoo"
+    radio.play_index(1)
+    assert radio.now_artist.text() == ""                  # old song is not shown for the new stream

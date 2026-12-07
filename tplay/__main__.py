@@ -1,11 +1,15 @@
-"""Start T-Play:  python -m tplay  [--autoplay] [--background] [--smoke-test]"""
+"""Start T-Play:  python -m tplay  [--autoplay] [--background] [--smoke-test [FILE_OR_LINK]]"""
 
 import argparse
 import sys
 
 
-def smoke_test(app):
-    """Play a short generated sound with the real player. Exit code 0 means playback works."""
+def smoke_test(app, source=""):
+    """Check playback with the real player, then exit. Exit code 0 means it works.
+
+    With no source, plays a short generated sound to its end. With a file or link
+    (such as a radio stream), plays it for 5 seconds.
+    """
     import math
     import os
     import struct
@@ -18,7 +22,19 @@ def smoke_test(app):
 
     player = Player()
     if not player.available:
+        print("Audio engine could not start:", player.error)
         return 2
+    if source:
+        player.set_volume(0)
+        player.play(source)
+        clock = QtCore.QElapsedTimer()
+        clock.start()
+        while not player.failed() and player.time_ms() < 5000 and clock.elapsed() < 30000:
+            app.processEvents()
+        ok = player.time_ms() >= 5000 and not player.failed()
+        print("%s: %s, played %.1f s" % (source, "OK" if ok else "FAILED", player.time_ms() / 1000))
+        player.stop()
+        return 0 if ok else 1
     folder = tempfile.mkdtemp()
     path = os.path.join(folder, "tone.wav")
     with wave.open(path, "wb") as tone:
@@ -42,7 +58,8 @@ def main(argv=None):
     parser.add_argument("--autoplay", action="store_true", help="start playing the saved queue at once")
     parser.add_argument("--background", action="store_true",
                         help="start without opening the window (use the tray icon to show it)")
-    parser.add_argument("--smoke-test", action="store_true", help="check that playback works, then exit")
+    parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
+                        help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
 
     from PySide6 import QtWidgets
@@ -51,8 +68,8 @@ def main(argv=None):
 
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
-    if args.smoke_test:
-        return smoke_test(app)
+    if args.smoke_test is not None:
+        return smoke_test(app, args.smoke_test)
 
     from .player import Player
     from .settings import Settings

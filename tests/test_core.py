@@ -145,3 +145,37 @@ def test_autostart_mac_and_linux(tmp_path, monkeypatch):
         assert autostart.is_enabled(platform, home)
         autostart.disable(platform, home)
         assert not autostart.is_enabled(platform, home)
+
+
+def test_icy_station_and_song_from_a_radio_stream():
+    """A fake Shoutcast/Icecast server sends a station name, audio, then a song-title block."""
+    from tplay import icy
+
+    class Radio(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked = self.headers.get("Icy-MetaData") == "1"
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("icy-name", "La Résidence - Spa".encode("utf-8").decode("latin-1"))
+            if asked:
+                self.send_header("icy-metaint", "32")
+            self.end_headers()
+            self.wfile.write(b"\xff" * 32)
+            if asked:
+                block = "StreamTitle='Sensitizer - Wuhan';".encode("utf-8")
+                block += b"\0" * (-len(block) % 16)
+                self.wfile.write(bytes([len(block) // 16]) + block)
+            self.wfile.write(b"\xff" * 64)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Radio)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        info = icy.fetch("http://127.0.0.1:%d/stream" % httpd.server_address[1])
+    finally:
+        httpd.shutdown()
+    assert info == {"station": "La Résidence - Spa", "song": "Sensitizer - Wuhan"}
+    assert icy.fetch("http://127.0.0.1:9/nothing-listens-here", timeout=2) == {}
+    assert icy.fetch("rtsp://h.test/x") == {}
