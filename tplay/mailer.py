@@ -62,10 +62,12 @@ def send(settings, subject, body, timeout=20):
     message["Message-ID"] = make_msgid(domain="t-play.local")
     message.set_content(body + "\n\n-- \nSent by %s on %s." % (APP_NAME, socket.gethostname()))
     try:
+        # local_hostname: without it Python looks up this computer's full network name first, which can
+        # take half a minute on some networks.
         if security == "ssl":
-            server = smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl_context())
+            server = smtplib.SMTP_SSL(host, port, local_hostname="t-play", timeout=timeout, context=ssl_context())
         else:
-            server = smtplib.SMTP(host, port, timeout=timeout)
+            server = smtplib.SMTP(host, port, local_hostname="t-play", timeout=timeout)
         with server:
             if security == "starttls":
                 server.starttls(context=ssl_context())

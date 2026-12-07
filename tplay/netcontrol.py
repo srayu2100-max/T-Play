@@ -75,7 +75,11 @@ class Server(ThreadingHTTPServer):
     def server_bind(self):
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # Not HTTPServer.server_bind: it looks up this computer's network name, which can take half a
+        # minute on some networks (and the window waits for it).
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "t-play", self.server_address[1]
 
 
 PIN_HEADER = "X-TPlay-PIN"
