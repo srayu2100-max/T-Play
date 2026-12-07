@@ -186,6 +186,7 @@ def radio(app, tmp_path):
                          {"source": "https://muxu.test/proxy/rpvpoo?mp=/stream"}]
     win = MainWindow(settings, FakePlayer())
     win.info_timer.stop()
+    win.request_stream_info = lambda: None   # no real network lookups in tests
     yield win
     win.timer.stop()
     win.retry_timer.stop()
