@@ -19,7 +19,7 @@ Created by Max (Aitthiphol Kamolsatian).
 
 ## Get the app
 
-Every change pushed to `main` is tested and built on Windows, macOS and Linux. To download a build: open the **Actions** tab, click the newest "Build T-Play" run with a green tick, and download from **Artifacts** at the bottom. (Push a tag such as `v0.3.0` and the three downloads also appear on the **Releases** page.)
+Every change pushed to `main` is tested and built on Windows, macOS and Linux. To download a build: open the **Actions** tab, click the newest "Build T-Play" run with a green tick, and download from **Artifacts** at the bottom. To put the three downloads on the **Releases** page: Releases → **Draft a new release** → type a new tag such as `v0.3.0` → **Publish release**. About 10 minutes later the Windows, macOS and Linux files are attached to it automatically.
 
 | System | Download | How to start |
 |---|---|---|

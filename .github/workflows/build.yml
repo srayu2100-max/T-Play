@@ -2,11 +2,14 @@ name: Build T-Play
 
 # On every push: test T-Play on Windows, macOS and Linux, then build a
 # ready-to-run app for each and check that it plays sound.
-# Push a tag like v0.3.0 to also publish the three downloads as a GitHub release.
+# Publishing a release on GitHub (or pushing a tag like v0.3.0) also attaches
+# the three downloads to that release.
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
@@ -130,7 +133,7 @@ jobs:
           path: T-Play-*.*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -142,3 +145,4 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: T-Play-*.*
+          fail_on_unmatched_files: true
