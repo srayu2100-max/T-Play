@@ -1197,10 +1197,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.settings["play_log"]:
             return
         from . import playlog
-        live = self.is_live(track)
-        playlog.add(self.settings.directory, self.zone or "Main", track.title or title_from(track.source),
-                    track.artist, track.album, "stream" if live else ("link" if "://" in track.source else "file"),
+        kind = "stream" if self.is_live(track) else ("link" if "://" in track.source else "file")
+        title = track.title or title_from(track.source)
+        playlog.add(self.settings.directory, self.zone or "Main", title, track.artist, track.album, kind,
                     track.source, reason)
+        if hasattr(self, "talio"):
+            self.talio.note_play({"time": dt.datetime.now().isoformat(timespec="seconds"), "title": title,
+                                  "artist": track.artist, "kind": kind, "source": track.source, "reason": reason})
 
     def request_stream_info(self):
         """Look up a live stream's station name and current song in the background."""
@@ -1852,6 +1855,8 @@ class MainWindow(QtWidgets.QMainWindow):
             event.ignore()
             return
         self.save_queue()
+        if hasattr(self, "talio"):
+            self.talio.goodbye()
         if self.control:
             self.control.close()
             self.control = None

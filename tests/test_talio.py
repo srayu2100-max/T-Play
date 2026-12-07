@@ -119,3 +119,31 @@ def test_token_is_not_exported(tmp_path):
     settings.update({"talio_token": "secret", "talio_on": True})
     data = settings.export_data()
     assert "talio_token" not in data and data["talio_on"] is True
+
+
+def test_plays_are_sent_and_closing_is_announced(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Spa")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        win.play_index(0)
+        win.play_index(1)
+        assert len(win.talio.plays) == 2
+        win.talio.sync_now()
+        assert wait(lambda: len(fake.received) == 1 and win.talio.plays == [])
+        sent = fake.received[0]
+        assert sent["event"] == "running" and [p["reason"] for p in sent["plays"]] == ["by hand", "by hand"]
+        win.talio.goodbye()                                              # on quit
+        assert fake.received[-1]["event"] == "shutdown"
+    finally:
+        win.quitting = True
+        win.talio.timer.stop()
+        win.control.close()
+        win.close()
+        fake.close()
+
+
+def test_only_https_except_this_computer():
+    assert talio.secure("talio.example.com/api") == "https://talio.example.com/api"
+    assert talio.secure("http://talio.example.com/api") == "https://talio.example.com/api"
+    assert talio.secure("http://127.0.0.1:8000/api") == "http://127.0.0.1:8000/api"

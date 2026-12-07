@@ -30,9 +30,19 @@ COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlis
             "check_update", "backup_now")
 
 
+def secure(url):
+    """Talio is only reached over HTTPS (plain http only for this computer, when testing)."""
+    url = (url or "").strip()
+    if "://" not in url:
+        url = "https://" + url
+    if url.startswith("http://") and not url.startswith(("http://127.0.0.1", "http://localhost")):
+        url = "https://" + url[len("http://"):]
+    return url
+
+
 def sync(url, token, body, timeout=20):
     """One round trip. Returns Talio's answer (a dict). Raises with a plain reason."""
-    request = urllib.request.Request(url.rstrip("/") + "/sync", data=json.dumps(body).encode("utf-8"),
+    request = urllib.request.Request(secure(url).rstrip("/") + "/sync", data=json.dumps(body).encode("utf-8"),
                                      headers={"Authorization": "Bearer " + token,
                                               "Content-Type": "application/json",
                                               "User-Agent": "T-Play/%s" % __version__})
@@ -69,6 +79,7 @@ class Connection(QtCore.QObject):
         self.timer.timeout.connect(self.sync_now)
         self.answered.connect(self.on_answer)
         self.results = []           # results of commands, sent with the next sync
+        self.plays = []             # play log lines not yet sent
         self.busy = False
         self.last_ok = None         # time of the last good sync
         self.last_error = ""
@@ -80,9 +91,15 @@ class Connection(QtCore.QObject):
             self.timer.start(POLL_SECONDS * 1000)
             QtCore.QTimer.singleShot(1500, self.sync_now)
 
-    def body(self):
+    def note_play(self, line):
+        s = self.window.settings
+        if s["talio_on"] and s["talio_token"]:
+            self.plays = (self.plays + [line])[-500:]        # at most 500 waiting while offline
+
+    def body(self, event="running"):
         w = self.window
-        return {"device": device_info(w.settings, w.zone), "status": w.control_status(),
+        return {"event": event, "device": device_info(w.settings, w.zone), "status": w.control_status(),
+                "plays": list(self.plays),
                 "alerts": w.zones_page.current_alerts() if hasattr(w, "zones_page") else [],
                 "results": list(self.results), "config_version": w.settings["talio_config_version"]}
 
@@ -93,11 +110,13 @@ class Connection(QtCore.QObject):
         self.busy = True
         url, token, body = s["talio_url"], s["talio_token"], self.body()
         sent = len(self.results)
+        sent_plays = len(body["plays"])
 
         def work():
             try:
                 answer = sync(url, token, body)
                 answer["_sent_results"] = sent
+                answer["_sent_plays"] = sent_plays
                 self.answered.emit(answer, "")
             except Exception as error:
                 self.answered.emit(None, str(error))
@@ -111,6 +130,7 @@ class Connection(QtCore.QObject):
         self.last_error = ""
         self.last_ok = QtCore.QDateTime.currentDateTime()
         del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
+        del self.plays[:answer.get("_sent_plays", 0)]
         config = answer.get("config")
         if isinstance(config, dict):
             self.window.apply_talio_config(config, str(answer.get("config_version", "")))
@@ -130,6 +150,17 @@ class Connection(QtCore.QObject):
             self.results.append({"id": ident, "ok": True, "error": ""})
         except Exception as error:
             self.results.append({"id": ident, "ok": False, "error": str(error)})
+
+    def goodbye(self):
+        """Tell Talio this zone is being closed on purpose, so it is not reported as a fault."""
+        s = self.window.settings
+        self.timer.stop()
+        if not (s["talio_on"] and s["talio_token"] and s["talio_url"]):
+            return
+        try:
+            sync(s["talio_url"], s["talio_token"], self.body("shutdown"), timeout=3)
+        except Exception:
+            pass
 
     def describe(self):
         s = self.window.settings

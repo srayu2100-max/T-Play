@@ -1,0 +1,159 @@
+# T-Play ↔ Talio Enterprise Suite: API for the T-Play module
+
+This is what the Talio web app needs to offer so that T-Play players can be watched and set up from Talio.
+T-Play is the client: it always starts the connection (outgoing HTTPS), so venues open no ports and need no
+VPN. One T-Play **zone** (one T-Play window, e.g. "Lobby") is one device in Talio.
+
+## 1. Setting up a player
+
+1. In Talio, the T-Play module creates a device for each zone (for example *Riverside Grand → Main hotel → Lobby*)
+   and shows its **device token** (a long random secret, one per zone).
+2. On the venue computer, in T-Play: **Settings → Talio Enterprise Suite**, turn on
+   "Manage this zone from the Talio web app", paste the device token, keep the Talio address
+   (default `https://talioenterprisesuite.cloud/api/tplay/v1`) and press **Connect now**.
+3. From then on the zone syncs every 30 seconds (Talio can change this, see `poll_seconds`).
+
+Talio should store only a hash of each token, allow revoking it, and identify the device by the token alone.
+
+## 2. The one endpoint: `POST {talio address}/sync`
+
+Headers: `Authorization: Bearer <device token>`, `Content-Type: application/json`, `User-Agent: T-Play/<version>`.
+HTTPS only (T-Play refuses plain http except to 127.0.0.1/localhost for testing). Reply `401` or `403` for an
+unknown or revoked token; T-Play then shows "Talio did not accept the device token". Any other non-200 reply
+is treated as "not reached" and retried at the next sync.
+
+### What T-Play sends
+
+```json
+{
+  "event": "running",
+  "device": {
+    "zone": "Lobby", "outlet": "Main hotel", "business_type": "hotel", "business_name": "Riverside Grand",
+    "version": "0.4.0", "computer": "FRONTDESK-PC", "system": "Windows 11"
+  },
+  "status": {
+    "zone": "Lobby", "outlet": "Main hotel", "version": "0.4.0",
+    "state": "playing",
+    "title": "Lobby radio", "artist": "Lumen Row — Glass Harbour", "kind": "stream",
+    "volume": 45, "muted": false,
+    "schedule": "By schedule · until 23:00",
+    "playlists": ["Evening lounge", "Morning focus"],
+    "streams": [["http://muxu.mewstream.com:8090/stream", "Lobby radio"]]
+  },
+  "alerts": [
+    {"zone": "Spa", "outlet": "Main hotel", "problem": "is not connected", "since": 1796640000}
+  ],
+  "plays": [
+    {"time": "2026-12-07T14:02:11", "title": "Glass Harbour", "artist": "Lumen Row", "kind": "file",
+     "source": "D:/Music/glass-harbour.mp3", "reason": "next song"}
+  ],
+  "results": [
+    {"id": "c-1042", "ok": true, "error": ""}
+  ],
+  "config_version": "v7"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `event` | `running` for every normal sync. `shutdown` when the zone is being closed on purpose (T-Play quit, update restart) — **do not** send an offline alert for these. |
+| `device` | Who this zone is. `business_type` is one of `hotel`, `business`, `retail`, `restaurant`, `spa`, `fitness`, `other` (or empty). |
+| `status.state` | `playing`, `paused`, `stopped` or `reconnecting` (a stream dropped and T-Play is reconnecting). |
+| `status.kind` | `stream`, `playlist` or empty when nothing is loaded. |
+| `status.schedule` | One line in words: "By schedule · until 23:00", "Closed", "Changed by hand · schedule resumes at 15:00", "No schedule", … |
+| `alerts` | Warnings this computer's zone controller shows about other zones (offline, reconnecting, silent during its schedule for 3 minutes). Often empty. |
+| `plays` | What started playing since the last good sync (also kept in a monthly CSV on the computer). Up to 500 are kept while Talio cannot be reached. |
+| `results` | Results of the commands Talio sent earlier (see §4). Sent until a sync succeeds. |
+| `config_version` | The version of the Talio configuration this zone uses now ("" if none yet). |
+
+### What Talio answers (HTTP 200, JSON)
+
+```json
+{
+  "config_version": "v8",
+  "config": {
+    "playlists": {
+      "Lobby day": [
+        {"source": "https://muxu.mewstream.com/proxy/rpvpoo?mp=/stream", "title": "Lobby radio"},
+        {"source": "https://cdn.example.com/music/track01.mp3", "title": "Morning Light", "artist": "Halden"}
+      ]
+    },
+    "schedule": [
+      {"id": 1, "kind": "playlist", "source": "Lobby day", "name": "Lobby day", "days": [0,1,2,3,4,5,6],
+       "date": "", "start": "07:00", "end": "17:00", "volume": 45, "shuffle": false},
+      {"id": 2, "kind": "stream", "source": "http://muxu.mewstream.com:8090/stream", "name": "Lobby radio",
+       "days": [4,5], "date": "", "start": "17:00", "end": "24:00", "volume": null, "shuffle": false}
+    ],
+    "schedule_on": true,
+    "use_hours": true,
+    "hours": {"0": ["07:00", "23:00"], "5": ["08:00", "24:00"], "6": null},
+    "closed_mode": "silent",
+    "max_volume": 70,
+    "volume": 45,
+    "crossfade_s": 4
+  },
+  "commands": [
+    {"id": "c-1043", "action": "play_stream", "value": "https://muxu.mewstream.com/proxy/rpvpoo?mp=/stream"}
+  ],
+  "poll_seconds": 30
+}
+```
+
+All fields are optional: `{}` means "nothing new".
+
+* Send `config` **only when it changed** (when `config_version` in the request differs from the newest one).
+  T-Play applies it, saves `config_version`, makes a backup of the old settings first, and reports nothing
+  else — the next sync carries the new `config_version`, which is the confirmation.
+* `poll_seconds` (10–3600) changes how often this zone syncs.
+
+## 3. Configuration keys Talio may set
+
+Anything else in `config` is ignored (Talio cannot change the network key, sound card, passwords, …).
+
+| Key | Type | Notes |
+|---|---|---|
+| `playlists` | object: name → list of tracks | Track: `{"source": file path or http(s)/udp/rtp link, "title", "artist", "album"}`. Replaces all playlists of the zone. Play URLs go here. |
+| `schedule` | list of items | Item: `id` (int), `kind` (`playlist` / `stream` / `folder`), `source` (playlist name, stream link or folder path), `name`, `days` (0 = Monday … 6 = Sunday), `date` ("YYYY-MM-DD" for a one-off event, else ""), `start` / `end` ("HH:MM", end "24:00" = midnight; end before start runs past midnight), `volume` (0–100 or null), `shuffle` (bool). One-off events win over weekly items; otherwise the item added last wins. |
+| `schedule_on` | bool | Switch music by the schedule. |
+| `use_hours`, `hours`, `closed_mode` | bool; object "0"–"6" → ["HH:MM","HH:MM"] or null (closed); "silent" or "quiet" | Operating hours. |
+| `fallback_folder` | string | Folder on that computer played when every link fails. |
+| `max_volume`, `volume` | int 0–100 | Volume limit and current volume. |
+| `crossfade_s` | int 0–12 | Seconds songs overlap (0 = off). |
+| `level_loudness` | bool | Play loud songs quieter. |
+| `announce_duck` | int 0–100 | Music volume while an announcement plays. |
+| `outlet_name`, `business_type`, `business_name` | string | Shown in T-Play's zone controller. |
+| `zone_alerts`, `play_log` | bool | Warnings about silent zones; keeping the play log. |
+
+## 4. Commands
+
+Each command: `{"id": "<your id>", "action": "<name>", "value": <depends>}`. T-Play runs them in order and
+returns `{"id", "ok", "error"}` in the next sync's `results`.
+
+| action | value | Does |
+|---|---|---|
+| `play` / `pause` | — | Play or pause (pausing counts as "changed by hand": the schedule resumes at its next change). |
+| `next` / `previous` | — | Next or previous song. |
+| `volume` | 0–100 | Set the volume (never above `max_volume`). |
+| `mute` | — | Mute, or unmute to the earlier volume. |
+| `play_playlist` | playlist name | Play one of the zone's playlists now. |
+| `play_stream` | link | Play a stream or file link now. |
+| `set_plan` | object with `schedule`, `schedule_on`, `use_hours`, `hours`, `closed_mode` | Replace the schedule only. |
+| `check_update` | — | Look for a new T-Play release now (installs it if automatic updates are on). |
+| `backup_now` | — | Copy the settings of every zone on that computer to its backups folder. |
+
+Unknown actions come back with `"ok": false`.
+
+## 5. Offline e-mail (done by Talio)
+
+* Remember the time of each zone's last sync.
+* A zone is **offline** when there has been no sync for **3 × poll_seconds** (90 s by default) and its last
+  `event` was not `shutdown`. Send the e-mail once when it goes offline and once when it comes back.
+* `event: "shutdown"` followed by no syncs means it was closed on purpose (or is updating; it comes back
+  within about a minute). Talio may still want a softer notice if it does not come back within, say, 15 minutes.
+* Also useful to e-mail: `status.state == "reconnecting"` for several syncs in a row, or `status.state` not
+  `playing` while `status.schedule` starts with "By schedule".
+
+## 6. Testing
+
+T-Play's tests run against a pretend Talio server (`tests/test_talio.py`). For Talio's own testing, a zone
+can point at `http://127.0.0.1:<port>/…` (plain http is accepted only for this computer).
