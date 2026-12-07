@@ -3,3 +3,7 @@
 __version__ = "0.4.0"
 APP_NAME = "T-Play"
 AUTHOR = "Max (Aitthiphol Kamolsatian)"
+CONTACT = "srayu2100@gmail.com"
+DISCLAIMER = ("T-Play is provided “as is”, without warranty of any kind. You are responsible for having the "
+              "rights and licences to play music in public, including any streams or files you add. "
+              "T-Play is not affiliated with VLC, Spotify or YouTube.")

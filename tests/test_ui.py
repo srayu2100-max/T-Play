@@ -362,7 +362,8 @@ def test_albums_and_artists(window):
 def test_about_and_settings_dialogs_open(window):
     from tplay.ui import AboutDialog
     about = AboutDialog(window)
-    assert any("Aitthiphol Kamolsatian" in w.text() for w in about.findChildren(QtWidgets.QLabel))
+    texts = " ".join(w.text() for w in about.findChildren(QtWidgets.QLabel))
+    assert "Aitthiphol Kamolsatian" in texts and "mailto:srayu2100@gmail.com" in texts and "as is" in texts
     about.close()
 
 

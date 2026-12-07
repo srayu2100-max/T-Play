@@ -52,6 +52,12 @@ All of T-Play's code is in this repository. Decoding the audio formats uses the 
 - Playing before anyone logs in. Windows and macOS do not give apps sound before login, so T-Play starts at login instead. To play after a restart with nobody at the keyboard, turn on automatic login for the computer's user account and turn on "Open T-Play when I log in".
 - Copy-protected (DRM) files from music stores and streaming services do not play.
 
+## About
+
+T-Play is created by Max (Aitthiphol Kamolsatian). Contact: [srayu2100@gmail.com](mailto:srayu2100@gmail.com)
+
+**Disclaimer:** T-Play is provided “as is”, without warranty of any kind. You are responsible for having the rights and licences to play music in public, including any streams or files you add. T-Play is not affiliated with VLC, Spotify or YouTube.
+
 ## Tests
 
 ```

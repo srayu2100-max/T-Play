@@ -15,7 +15,7 @@ from dataclasses import asdict
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import APP_NAME, AUTHOR, __version__, autostart, icy, updater
+from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, __version__, autostart, icy, updater
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
@@ -1515,7 +1515,7 @@ class AboutDialog(QtWidgets.QDialog):
         self.setWindowTitle("About T-Play")
         self.setStyleSheet(style_sheet())
         self.setFont(app_font())
-        self.setFixedSize(460, 420)
+        self.setFixedSize(520, 600)
         logo = QtWidgets.QLabel()
         logo.setPixmap(app_icon().pixmap(72, 72))
         name = label("T-Play")
@@ -1526,15 +1526,24 @@ class AboutDialog(QtWidgets.QDialog):
         author.setStyleSheet("font-size: 18px; font-weight: 600;")
         copyright_line = label("© 2026 %s. All rights reserved." % AUTHOR.split("(")[-1].rstrip(")"), "muted")
         copyright_line.setStyleSheet("font-size: 12px;")
+        contact = label('Contact: <a href="mailto:%s" style="color: %s; text-decoration: none;">%s</a>'
+                        % (CONTACT, ACCENT, CONTACT))
+        contact.setTextFormat(Qt.RichText)
+        contact.setOpenExternalLinks(True)
+        contact.setAccessibleName("Contact %s" % CONTACT)
+        disclaimer_title = label("DISCLAIMER", "section")
+        disclaimer_text = label(DISCLAIMER, "muted", word_wrap=True)
+        disclaimer_text.setStyleSheet("font-size: 12px; line-height: 140%;")
+        disclaimer = frame("panel", vbox(disclaimer_title, disclaimer_text, spacing=6, margins=(14, 12, 14, 12)))
         close = text_button("Close", primary=True)
         close.clicked.connect(self.accept)
         check = text_button("Check for updates")
         check.clicked.connect(lambda: (self.accept(), parent.check_for_updates(manual=True)))
         check.setVisible(hasattr(parent, "check_for_updates"))
         buttons = hbox(check, close, spacing=10)
-        items = vbox(None, logo, name, version, made_by, author, copyright_line, buttons, None, spacing=12,
-                     margins=(24, 24, 24, 24))
-        for widget in (logo, name, version, made_by, author, copyright_line):
+        items = vbox(None, logo, name, version, made_by, author, copyright_line, contact, disclaimer, buttons, None,
+                     spacing=12, margins=(24, 24, 24, 24))
+        for widget in (logo, name, version, made_by, author, copyright_line, contact):
             items.setAlignment(widget, Qt.AlignHCenter)
         items.setAlignment(buttons, Qt.AlignHCenter)
         items.insertSpacing(5, -8)
