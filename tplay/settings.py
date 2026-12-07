@@ -15,6 +15,7 @@ DEFAULTS = {
     "shuffle": False,
     "volume": 70,
     "queue": [],
+    "playlists": {},              # name -> list of saved tracks
     "current": 0,
 }
 

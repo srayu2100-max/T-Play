@@ -68,7 +68,7 @@ def test_queue_shows_and_plays(window):
     assert window.table.item(0, 4).text() == "Local file"
     window.play_index(1)
     assert window.player.played[-1].endswith("b.mp3")
-    assert window.now_title.text() == "b" and window.play_button.text() == "Pause"
+    assert window.now_title.text() == "b" and window.play_button.accessibleName() == "Pause"
     window.tick()
     assert window.time_label.text() == "1:01" and window.length_label.text() == "4:04"
 
@@ -82,7 +82,7 @@ def test_song_end_moves_on_and_repeats(window):
     window.play_index(2)
     window.player.state = "ended"
     window.tick()
-    assert window.active is False and window.play_button.text() == "Play"
+    assert window.active is False and window.play_button.accessibleName() == "Play"
 
 
 def test_failed_songs_fall_back_to_folder(window, tmp_path):
@@ -101,16 +101,16 @@ def test_failed_songs_fall_back_to_folder(window, tmp_path):
 def test_pause_widget_and_queue_saved(window):
     window.play_index(0)
     window.toggle_play()
-    assert window.player.state == "paused" and window.play_button.text() == "Play"
+    assert window.player.state == "paused" and window.play_button.accessibleName() == "Play"
     window.toggle_widget()
-    assert window.widget.title.text() == "a" and window.widget.play.text() == "Play"
+    assert window.widget.title.text() == "a" and window.widget.play.accessibleName() == "Play"
     window.toggle_widget()
     assert window.widget is None
     assert Settings(window.settings.directory)["queue"][0]["title"] == "a"
 
 
 def test_tags_fill_in_title_artist_and_artwork(window, tmp_path):
-    from PySide6 import QtCore, QtGui
+    from PySide6 import QtGui
     image = QtGui.QImage(10, 10, QtGui.QImage.Format_RGB32)
     image.fill(0xFF8A1F)
     window.play_index(0)
@@ -124,7 +124,7 @@ def test_tags_fill_in_title_artist_and_artwork(window, tmp_path):
     assert (track.title, track.artist, track.album) == ("Real Title", "Real Artist", "Real Album")
     assert window.table.item(0, 1).text() == "Real Title" and window.artwork == image.cacheKey()
     window.play_index(1)
-    assert window.artwork == 0 and window.art.text() == "No artwork"
+    assert window.artwork == 0 and window.art_image is None
 
 
 def test_closing_window_keeps_playing_when_tray_exists(window):
@@ -301,3 +301,58 @@ def test_second_copy_shows_the_first_instead_of_starting(app, tmp_path):
     assert shown
     first.close()
     assert single_instance(str(tmp_path / "other")) is not None   # other settings folder: allowed
+
+
+def test_design_parts_work(window):
+    # Search filters the song table.
+    window.search_edit.setText("b")
+    assert [window.table.isRowHidden(r) for r in range(3)] == [True, False, True]
+    window.search_edit.clear()
+    assert not any(window.table.isRowHidden(r) for r in range(3))
+    # Footer shuffle / repeat buttons and the Now playing ones stay in step with settings.
+    window.shuffle_button.setChecked(True)
+    assert window.settings["shuffle"] and window.np_shuffle.isChecked()
+    window.np_repeat.setChecked(False)
+    assert not window.settings["repeat"] and not window.repeat_button.isChecked()
+    # Both play buttons and the volume sliders follow each other.
+    window.play_index(0)
+    assert window.np_play.accessibleName() == "Pause"
+    window.np_volume.setValue(33)
+    assert window.volume.value() == 33 and window.settings["volume"] == 33
+    # Now playing view hides the control bar; back to the library shows it again.
+    window.show()
+    window.show_now_playing()
+    assert window.views.currentIndex() == 1 and window.footer.isHidden()
+    window.show_library()
+    assert not window.footer.isHidden()
+    window.hide()
+    # Song length is learned while it plays and shown in the TIME column.
+    window.tick()
+    assert window.queue[0].duration_ms == 244000 and window.table.item(0, 5).text() == "4:04"
+
+
+def test_saved_playlists(window):
+    window.save_playlist("Lobby")
+    assert "Lobby" in window.settings["playlists"] and window.playlist_box.count() == 1
+    window.clear_queue()
+    window.load_playlist("Lobby")
+    assert [t.title for t in window.queue] == ["a", "b", "c"]
+    window.delete_playlist("Lobby")
+    assert window.playlist_box.count() == 0 and "Lobby" not in Settings(window.settings.directory)["playlists"]
+
+
+def test_albums_and_artists(window):
+    window.queue[0].album, window.queue[1].album = "Afterglow", "Afterglow"
+    window.queue[2].artist = "Sela Marsh"
+    window.show_page(window.PAGE_ALBUMS)
+    assert window.album_table.rowCount() == 1 and window.album_table.item(0, 1).text() == "2"
+    window.open_group("Sela Marsh")
+    assert window.pages.currentIndex() == window.PAGE_SONGS
+    assert [window.table.isRowHidden(r) for r in range(3)] == [True, True, False]
+
+
+def test_about_and_settings_dialogs_open(window):
+    from tplay.ui import AboutDialog
+    about = AboutDialog(window)
+    assert any("Aitthiphol Kamolsatian" in w.text() for w in about.findChildren(QtWidgets.QLabel))
+    about.close()

@@ -1,4 +1,10 @@
-"""T-Play windows: main window, now playing, desktop widget, settings, about."""
+"""T-Play windows: main window, now playing, desktop widget, settings, about.
+
+The look follows the T-Play design: dark window, sidebar with LIBRARY / SOURCES /
+PLAYLISTS / STARTUP sections, a queue page with a header block and track table,
+an icon control bar with a seek bar that shows the buffer, and a full-window
+Now playing view.
+"""
 
 import os
 import random
@@ -12,28 +18,10 @@ from PySide6.QtCore import Qt
 from . import APP_NAME, AUTHOR, __version__, autostart, icy
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, scan_folder, title_from
+from .widgets import (ACCENT, BG, MUTED, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
+                      play_button, set_play_state, style_sheet, text_button)
 
 GB = 1024 ** 3
-ACCENT = "#ff8a1f"
-STYLE = """
-QWidget { background: #1c1c1e; color: #f5f5f7; font-size: 14px; }
-QPushButton { background: #2a2a2d; border: 1px solid #4a4a4e; border-radius: 8px; padding: 8px 14px; }
-QPushButton:hover { background: #3a3a3d; }
-QPushButton#primary { background: %(accent)s; color: #1c1c1e; border: 0; font-weight: 600; }
-QPushButton#nav { text-align: left; border: 0; background: transparent; }
-QPushButton#nav:hover, QPushButton#nav:checked { background: #3a3a3d; }
-QLineEdit, QSpinBox, QComboBox { background: #2a2a2d; border: 1px solid #4a4a4e; border-radius: 8px; padding: 8px; }
-QTableWidget, QListWidget { background: #1c1c1e; border: 1px solid #3a3a3d; border-radius: 8px; gridline-color: #2a2a2d; }
-QTableWidget::item:selected, QListWidget::item:selected { background: #34343a; color: %(accent)s; }
-QHeaderView::section { background: #232326; color: #a1a1a6; border: 0; padding: 6px; }
-QLabel#muted { color: #a1a1a6; }
-QLabel#title { font-size: 28px; font-weight: 700; }
-QLabel#banner { background: #5a3a12; color: #ffffff; padding: 8px; border-radius: 8px; }
-QFrame#bar, QFrame#side { background: #232326; }
-QSlider::groove:horizontal { height: 4px; background: #4a4a4e; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: %(accent)s; border-radius: 2px; }
-QSlider::handle:horizontal { background: #ffffff; width: 12px; margin: -4px 0; border-radius: 6px; }
-""" % {"accent": ACCENT}
 
 
 def clock(ms):
@@ -50,7 +38,7 @@ def app_icon():
     painter.setBrush(QtGui.QColor(ACCENT))
     painter.setPen(Qt.NoPen)
     painter.drawRoundedRect(16, 16, 224, 224, 56, 56)
-    painter.setPen(QtGui.QColor("#1c1c1e"))
+    painter.setPen(QtGui.QColor(BG))
     font = painter.font()
     font.setPixelSize(152)
     font.setBold(True)
@@ -58,6 +46,61 @@ def app_icon():
     painter.drawText(pixmap.rect(), Qt.AlignCenter, "T")
     painter.end()
     return QtGui.QIcon(pixmap)
+
+
+def track_from(item):
+    """A Track from saved settings, or None if the entry is damaged."""
+    if not isinstance(item, dict) or not isinstance(item.get("source"), str):
+        return None
+    duration = item.get("duration_ms", 0)
+    return Track(item["source"], str(item.get("title", "")), str(item.get("artist", "")),
+                 str(item.get("album", "")), duration if isinstance(duration, int) else 0)
+
+
+def hbox(*items, spacing=8, margins=(0, 0, 0, 0)):
+    layout = QtWidgets.QHBoxLayout()
+    layout.setSpacing(spacing)
+    layout.setContentsMargins(*margins)
+    for item in items:
+        if item is None:
+            layout.addStretch(1)
+        elif isinstance(item, QtWidgets.QLayout):
+            layout.addLayout(item)
+        else:
+            layout.addWidget(item)
+    return layout
+
+
+def vbox(*items, spacing=8, margins=(0, 0, 0, 0)):
+    layout = QtWidgets.QVBoxLayout()
+    layout.setSpacing(spacing)
+    layout.setContentsMargins(*margins)
+    for item in items:
+        if item is None:
+            layout.addStretch(1)
+        elif isinstance(item, QtWidgets.QLayout):
+            layout.addLayout(item)
+        else:
+            layout.addWidget(item)
+    return layout
+
+
+def clear_layout(layout):
+    """Remove and delete every widget in a layout, hiding each at once."""
+    while layout.count():
+        old = layout.takeAt(0).widget()
+        if old:
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+
+
+def frame(name, layout=None):
+    widget = QtWidgets.QFrame()
+    widget.setObjectName(name)
+    if layout is not None:
+        widget.setLayout(layout)
+    return widget
 
 
 class Signals(QtCore.QObject):
@@ -68,6 +111,8 @@ class Signals(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS = range(3)
+
     def __init__(self, settings, player, autoplay=False):
         super().__init__()
         self.settings = settings
@@ -80,11 +125,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signals.stream_info.connect(self.on_stream_info)
         self.downloader = Downloader(self.cache, self.signals.progress.emit, self.signals.downloaded.emit)
 
-        self.queue = []
-        for item in settings["queue"]:
-            if isinstance(item, dict) and isinstance(item.get("source"), str):
-                self.queue.append(Track(item["source"], str(item.get("title", "")),
-                                        str(item.get("artist", "")), str(item.get("album", ""))))
+        self.queue = [t for t in (track_from(item) for item in settings["queue"]) if t]
         self.current = min(max(0, settings["current"]), max(0, len(self.queue) - 1))
         self.progress = {}        # url -> percent, while downloading
         self.failed = set()       # urls whose download failed
@@ -94,7 +135,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.seeking = False
         self.widget = None
         self.played_source = ""   # what was handed to the player (file path or link)
-        self.artwork = 0          # id of the cover image shown on the Now playing screen
+        self.artwork = 0          # id of the cover image shown, 0 for none
+        self.art_image = None
         self.quitting = False
         self.tray = None
         self.now_song = ""        # song a radio stream says is playing
@@ -109,8 +151,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
-        self.resize(1100, 720)
-        self.setStyleSheet(STYLE)
+        self.setFont(app_font())
+        self.resize(1280, 860)
+        self.setMinimumSize(1060, 640)
+        self.setStyleSheet(style_sheet())
         self._build()
         self.player.set_volume(settings["volume"])
         self._build_tray()
@@ -127,48 +171,338 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build(self):
         root = QtWidgets.QWidget()
         self.setCentralWidget(root)
-        outer = QtWidgets.QVBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer = vbox(spacing=0)
+        root.setLayout(outer)
 
         if not self.player.available:
             hint = ("On Linux, install your system's libva and PulseAudio packages "
                     "(Ubuntu/Debian: sudo apt install libva2 libva-drm2 libpulse0)." if sys.platform.startswith("linux")
                     else "Reinstall T-Play.")
-            banner = QtWidgets.QLabel("T-Play's audio engine could not start, so nothing can play. %s\nDetails: %s"
-                                      % (hint, self.player.error or "unknown"))
-            banner.setObjectName("banner")
-            banner.setWordWrap(True)
+            banner = label("T-Play's audio engine could not start, so nothing can play. %s\nDetails: %s"
+                           % (hint, self.player.error or "unknown"), "banner", word_wrap=True)
             outer.addWidget(banner)
 
-        middle = QtWidgets.QHBoxLayout()
-        middle.setSpacing(0)
-        outer.addLayout(middle, 1)
+        self.views = QtWidgets.QStackedWidget()
+        outer.addWidget(self.views, 1)
 
-        side = QtWidgets.QFrame()
-        side.setObjectName("side")
-        side.setFixedWidth(210)
-        side_box = QtWidgets.QVBoxLayout(side)
-        self.nav_songs = self._nav("Songs", lambda: self.show_page(0), checkable=True)
-        self.nav_now = self._nav("Now playing", lambda: self.show_page(1), checkable=True)
-        for button in (self.nav_songs, self.nav_now,
-                       self._nav("Open files…", self.open_files),
-                       self._nav("Open folder…", self.open_folder),
-                       self._nav("Clear queue", self.clear_queue),
-                       self._nav("Desktop widget", self.toggle_widget),
-                       self._nav("Settings", self.open_settings),
-                       self._nav("About T-Play", self.open_about)):
-            side_box.addWidget(button)
-        side_box.addStretch(1)
-        middle.addWidget(side)
+        library = QtWidgets.QWidget()
+        library.setLayout(vbox(self._header(), hbox(self._sidebar(), self._pages(), spacing=0), spacing=0))
+        library.layout().setStretch(1, 1)
+        self.views.addWidget(library)
+        self.views.addWidget(self._now_view())
 
-        self.stack = QtWidgets.QStackedWidget()
-        middle.addWidget(self.stack, 1)
-        self.stack.addWidget(self._songs_page())
-        self.stack.addWidget(self._now_page())
-        self.show_page(0)
+        self.footer = self._footer()
+        outer.addWidget(self.footer)
+        self.show_page(self.PAGE_SONGS)
 
-        outer.addWidget(self._transport())
+    def _header(self):
+        name = label("T-Play", "appname")
+        self.search_edit = QtWidgets.QLineEdit()
+        self.search_edit.setPlaceholderText("Search library")
+        self.search_edit.setAccessibleName("Search library")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self.apply_filter)
+        search_icon = QtWidgets.QLabel()
+        search_icon.setPixmap(icon("search", MUTED).pixmap(14, 14))
+        search = frame("searchfield", hbox(search_icon, self.search_edit, spacing=8, margins=(10, 0, 6, 0)))
+        search.setFixedSize(280, 34)
+        links = []
+        for text, slot in (("About T-Play", self.open_about), ("Settings", self.open_settings),
+                           ("Desktop widget", self.toggle_widget), ("Now playing", self.show_now_playing)):
+            button = text_button(text, name="link")
+            button.clicked.connect(slot)
+            links.append(button)
+        bar = frame("header", hbox(name, None, *links, search, spacing=4, margins=(16, 4, 16, 4)))
+        return bar
+
+    def _section(self, text):
+        heading = label(text, "section")
+        heading.setContentsMargins(10, 0, 0, 6)
+        return heading
+
+    def _nav(self, text, icon_name, slot, checkable=False):
+        button = text_button(text, name="nav")
+        button.setIcon(icon(icon_name, MUTED, ACCENT, 16))
+        button.setIconSize(QtCore.QSize(16, 16))
+        button.setCheckable(checkable)
+        button.clicked.connect(slot)
+        return button
+
+    def _sidebar(self):
+        self.nav_songs = self._nav("Songs", "music", lambda: self.show_page(self.PAGE_SONGS), True)
+        self.nav_albums = self._nav("Albums", "album", lambda: self.show_page(self.PAGE_ALBUMS), True)
+        self.nav_artists = self._nav("Artists", "artist", lambda: self.show_page(self.PAGE_ARTISTS), True)
+        library = vbox(self._section("LIBRARY"), self.nav_songs, self.nav_albums, self.nav_artists, spacing=2)
+        sources = vbox(self._section("SOURCES"),
+                       self._nav("Open folder", "folder", self.open_folder),
+                       self._nav("Open files", "file", self.open_files),
+                       self._nav("Network stream", "globe", self.focus_link_box), spacing=2)
+        self.playlist_box = vbox(spacing=2)
+        new_playlist = self._nav("New playlist", "plus", self.new_playlist)
+        playlists = vbox(self._section("PLAYLISTS"), self.playlist_box, new_playlist, spacing=2)
+
+        self.startup_check = QtWidgets.QCheckBox("Autoplay after restart")
+        self.startup_check.setChecked(self.settings["start_at_login"] and self.settings["autoplay_on_start"])
+        self.startup_check.toggled.connect(self.set_startup)
+        self.startup_note = label("", "muted", word_wrap=True)
+        self.startup_note.setStyleSheet("font-size: 12px;")
+        startup = vbox(self._section("STARTUP"), self.startup_check, self.startup_note, spacing=2)
+        startup.setContentsMargins(10, 12, 0, 0)
+
+        content = QtWidgets.QWidget()
+        content.setObjectName("transparent")
+        content.setLayout(vbox(library, sources, playlists, None, startup, spacing=20, margins=(10, 16, 10, 16)))
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidget(content)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        side = frame("sidebar", vbox(scroll, spacing=0))
+        side.setFixedWidth(240)
+        self.update_startup_note()
+        self.rebuild_playlists()
+        return side
+
+    def _pages(self):
+        self.pages = QtWidgets.QStackedWidget()
+        self.pages.addWidget(self._songs_page())
+        self.album_table = self._group_table("ALBUM")
+        self.artist_table = self._group_table("ARTIST")
+        self.pages.addWidget(self._group_page("Albums", self.album_table))
+        self.pages.addWidget(self._group_page("Artists", self.artist_table))
+        return self.pages
+
+    def _songs_page(self):
+        self.art_small = ArtTile(120, 10)
+        self.count_label = label("", "muted", word_wrap=True)
+        self.count_label.setMinimumWidth(200)
+        heading = label("Songs", "heading")
+        titles = vbox(label("PLAY QUEUE", "section"), heading, self.count_label, spacing=6)
+        self.offline_check = QtWidgets.QCheckBox("Available offline")
+        self.offline_check.setChecked(self.settings["offline"])
+        self.offline_check.toggled.connect(self.set_offline)
+        play_all = text_button("Play all", primary=True)
+        play_all.clicked.connect(lambda: self.play_index(0))
+        shuffle = text_button("Shuffle")
+        shuffle.clicked.connect(self.shuffle_play)
+        clear = text_button("Clear")
+        clear.setToolTip("Remove every song from the queue")
+        clear.clicked.connect(self.clear_queue)
+        top = hbox(self.art_small, titles, None, self.offline_check, play_all, shuffle, clear, spacing=16)
+        top.setAlignment(self.art_small, Qt.AlignBottom)
+        for widget in (self.offline_check, play_all, shuffle, clear):
+            top.setAlignment(widget, Qt.AlignBottom)
+
+        self.url_edit = QtWidgets.QLineEdit()
+        self.url_edit.setPlaceholderText("https://… (.m3u, .pls, .mp3 or stream link)")
+        self.url_edit.setAccessibleName("Song or playlist link")
+        self.url_edit.returnPressed.connect(self.add_url)
+        link_icon = QtWidgets.QLabel()
+        link_icon.setPixmap(icon("link", MUTED).pixmap(16, 16))
+        field = frame("field", hbox(link_icon, self.url_edit, spacing=8, margins=(12, 0, 12, 0)))
+        field.setFixedHeight(44)
+        link_label = label("Add a song or playlist from a URL", "soft")
+        link_label.setStyleSheet("font-size: 12px; font-weight: 600;")
+        add = text_button("Add to URL playlist", primary=True)
+        add.setFixedHeight(44)
+        add.clicked.connect(self.add_url)
+        link_panel = frame("panel", hbox(vbox(link_label, field, spacing=6), add, spacing=10, margins=(16, 14, 16, 14)))
+        link_panel.layout().setAlignment(add, Qt.AlignBottom)
+
+        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table.setObjectName("tracks")
+        self.table.setHorizontalHeaderLabels(["#", "TITLE", "ARTIST", "ALBUM", "OFFLINE", "TIME"])
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setItemDelegate(RowDelegate(self.table))
+        self.table.setTextElideMode(Qt.ElideRight)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setHighlightSections(False)
+        for column, mode in enumerate((QtWidgets.QHeaderView.Fixed, QtWidgets.QHeaderView.Stretch,
+                                       QtWidgets.QHeaderView.Stretch, QtWidgets.QHeaderView.Stretch,
+                                       QtWidgets.QHeaderView.Fixed, QtWidgets.QHeaderView.Fixed)):
+            header.setSectionResizeMode(column, mode)
+        self.table.setColumnWidth(0, 52)
+        self.table.setColumnWidth(4, 130)
+        self.table.setColumnWidth(5, 70)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self.play_index(r))
+
+        page = QtWidgets.QWidget()
+        page.setLayout(vbox(top, link_panel, self.table, spacing=20, margins=(24, 24, 24, 24)))
+        page.layout().setStretch(2, 1)
+        return page
+
+    def _group_table(self, name):
+        table = QtWidgets.QTableWidget(0, 2)
+        table.setObjectName("tracks")
+        table.setHorizontalHeaderLabels([name, "SONGS"])
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(44)
+        table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        table.setShowGrid(False)
+        table.setFocusPolicy(Qt.NoFocus)
+        table.setItemDelegate(RowDelegate(table))
+        header = table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Fixed)
+        table.setColumnWidth(1, 100)
+        table.cellDoubleClicked.connect(lambda r, _c: self.open_group(table.item(r, 0).text()))
+        return table
+
+    def _group_page(self, title, table):
+        hint = label("Double-click one to see its songs.", "muted")
+        page = QtWidgets.QWidget()
+        page.setLayout(vbox(vbox(label("LIBRARY", "section"), label(title, "heading"), hint, spacing=6), table,
+                            spacing=20, margins=(24, 24, 24, 24)))
+        page.layout().setStretch(1, 1)
+        return page
+
+    def _now_view(self):
+        back = text_button("Back to library", name="link")
+        back.setIcon(icon("back", SOFT, size=14))
+        back.clicked.connect(self.show_library)
+        bar = frame("header", hbox(label("T-Play", "appname"), None, back, spacing=4, margins=(16, 4, 16, 4)))
+
+        self.art = ArtTile(320, 16)
+        self.now_title = label("", "heading", word_wrap=True)
+        self.now_title.setAlignment(Qt.AlignCenter)
+        self.now_artist = label("", "soft", word_wrap=True)
+        self.now_artist.setAlignment(Qt.AlignCenter)
+        self.now_artist.setStyleSheet("font-size: 16px;")
+        heading = label("NOW PLAYING", "section")
+        heading.setAlignment(Qt.AlignCenter)
+
+        self.np_seek = SeekBar()
+        self.np_seek.sliderPressed.connect(lambda: setattr(self, "seeking", True))
+        self.np_seek.sliderReleased.connect(lambda: self.seek_to(self.np_seek.value()))
+        self.np_time = label("0:00", "muted")
+        self.np_length = label("0:00", "muted")
+        self.np_buffer = label("", "soft")
+        self.np_buffer.setAlignment(Qt.AlignCenter)
+        self.np_buffer.setStyleSheet("font-size: 12px;")
+        seek_box = QtWidgets.QWidget()
+        seek_box.setFixedWidth(520)
+        seek_box.setLayout(vbox(hbox(self.np_time, self.np_seek, self.np_length, spacing=10), self.np_buffer, spacing=6))
+
+        self.np_shuffle = icon_button("shuffle", "Shuffle", color=SOFT, on_color=ACCENT, checkable=True)
+        self.np_shuffle.toggled.connect(self.set_shuffle)
+        prev = icon_button("previous", "Previous track", size=48, icon_size=24)
+        prev.clicked.connect(self.previous_track)
+        self.np_play = play_button(64)
+        self.np_play.clicked.connect(self.toggle_play)
+        nxt = icon_button("next", "Next track", size=48, icon_size=24)
+        nxt.clicked.connect(lambda: self.next_track(auto=False))
+        self.np_repeat = icon_button("repeat", "Repeat", color=SOFT, on_color=ACCENT, checkable=True)
+        self.np_repeat.toggled.connect(self.set_repeat)
+        controls = hbox(None, self.np_shuffle, prev, self.np_play, nxt, self.np_repeat, None, spacing=8)
+
+        volume_icon = QtWidgets.QLabel()
+        volume_icon.setPixmap(icon("volume", SOFT).pixmap(18, 18))
+        self.np_volume = QtWidgets.QSlider(Qt.Horizontal)
+        self.np_volume.setRange(0, 100)
+        self.np_volume.setAccessibleName("Volume")
+        self.np_volume.setFixedWidth(200)
+        self.np_volume.setValue(self.settings["volume"])
+        self.np_volume.valueChanged.connect(self.set_volume)
+
+        left = vbox(self.art, heading, self.now_title, self.now_artist, seek_box, controls,
+                    hbox(None, volume_icon, self.np_volume, None, spacing=8), spacing=18)
+        left.setAlignment(self.art, Qt.AlignHCenter)
+        left.setAlignment(seek_box, Qt.AlignHCenter)
+
+        self.next_box = vbox(spacing=8)
+        right_widget = QtWidgets.QWidget()
+        right_widget.setFixedWidth(320)
+        right_widget.setLayout(vbox(label("UP NEXT", "section"), self.next_box, None, spacing=8))
+
+        body = hbox(None, left, right_widget, None, spacing=48, margins=(32, 32, 32, 32))
+        body.setAlignment(right_widget, Qt.AlignTop)
+        view = QtWidgets.QWidget()
+        view.setLayout(vbox(bar, body, None, spacing=0))
+        return view
+
+    def _footer(self):
+        self.bar_title = label("Nothing playing")
+        self.bar_title.setStyleSheet("font-weight: 600;")
+        self.bar_artist = label("", "muted")
+        self.bar_artist.setStyleSheet("font-size: 12px;")
+        for text in (self.bar_title, self.bar_artist):
+            text.setMinimumWidth(10)
+            text.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        left = QtWidgets.QWidget()
+        left.setObjectName("transparent")
+        left.setLayout(vbox(None, self.bar_title, self.bar_artist, None, spacing=2))
+
+        self.shuffle_button = icon_button("shuffle", "Shuffle", color=SOFT, on_color=ACCENT, checkable=True)
+        self.shuffle_button.toggled.connect(self.set_shuffle)
+        prev = icon_button("previous", "Previous track")
+        prev.clicked.connect(self.previous_track)
+        self.play_button = play_button(48)
+        self.play_button.clicked.connect(self.toggle_play)
+        nxt = icon_button("next", "Next track")
+        nxt.clicked.connect(lambda: self.next_track(auto=False))
+        self.repeat_button = icon_button("repeat", "Repeat", color=SOFT, on_color=ACCENT, checkable=True)
+        self.repeat_button.toggled.connect(self.set_repeat)
+        controls = hbox(None, self.shuffle_button, prev, self.play_button, nxt, self.repeat_button, None, spacing=4)
+
+        self.time_label = label("0:00", "muted")
+        self.length_label = label("0:00", "muted")
+        for text in (self.time_label, self.length_label):
+            text.setStyleSheet("font-size: 12px;")
+        self.seek = SeekBar()
+        self.seek.sliderPressed.connect(lambda: setattr(self, "seeking", True))
+        self.seek.sliderReleased.connect(self.seek_released)
+        self.buffer_icon = QtWidgets.QLabel()
+        self.buffer_icon.setPixmap(icon("download", SOFT).pixmap(14, 14))
+        self.buffer_label = label("", "soft")
+        self.buffer_label.setStyleSheet("font-size: 12px;")
+        center = QtWidgets.QWidget()
+        center.setObjectName("transparent")
+        center.setLayout(vbox(controls, hbox(self.time_label, self.seek, self.length_label, spacing=10),
+                              hbox(None, self.buffer_icon, self.buffer_label, None, spacing=6), spacing=4))
+
+        self.speed = QtWidgets.QToolButton()
+        self.speed.setObjectName("speed")
+        self.speed.setAccessibleName("Playback speed")
+        self.speed.setToolTip("Playback speed")
+        self.speed.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.speed_rate = 1.0
+        menu = QtWidgets.QMenu(self.speed)
+        for rate in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
+            menu.addAction("%g×" % rate, lambda r=rate: self.set_speed(r))
+        self.speed.setMenu(menu)
+        self.speed.setText("1.0×")
+        volume_icon = QtWidgets.QLabel()
+        volume_icon.setPixmap(icon("volume", SOFT).pixmap(18, 18))
+        self.volume = QtWidgets.QSlider(Qt.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setFixedWidth(96)
+        self.volume.setAccessibleName("Volume")
+        self.volume.setValue(self.settings["volume"])
+        self.volume.valueChanged.connect(self.set_volume)
+        right = QtWidgets.QWidget()
+        right.setObjectName("transparent")
+        right.setLayout(hbox(None, self.speed, volume_icon, self.volume, spacing=6))
+
+        bar = frame("footer", hbox(left, center, right, spacing=24, margins=(20, 10, 20, 10)))
+        bar.layout().setStretch(0, 2)
+        bar.layout().setStretch(1, 4)
+        bar.layout().setStretch(2, 2)
+        for button in (self.shuffle_button, self.np_shuffle):
+            button.setChecked(self.settings["shuffle"])
+        for button in (self.repeat_button, self.np_repeat):
+            button.setChecked(self.settings["repeat"])
+        return bar
 
     def _build_tray(self):
         """Menu-bar / system-tray icon, so T-Play keeps playing with its window closed."""
@@ -202,130 +536,39 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close()
         QtWidgets.QApplication.quit()
 
-    def _nav(self, text, slot, checkable=False):
-        button = QtWidgets.QPushButton(text)
-        button.setObjectName("nav")
-        button.setCheckable(checkable)
-        button.clicked.connect(slot)
-        return button
-
-    def _songs_page(self):
-        page = QtWidgets.QWidget()
-        box = QtWidgets.QVBoxLayout(page)
-        box.setContentsMargins(20, 20, 20, 20)
-        self.count_label = QtWidgets.QLabel()
-        self.count_label.setObjectName("muted")
-        box.addWidget(self.count_label)
-
-        row = QtWidgets.QHBoxLayout()
-        self.url_edit = QtWidgets.QLineEdit()
-        self.url_edit.setPlaceholderText("Song or playlist link (https://… .m3u, .pls, .mp3, stream)")
-        self.url_edit.returnPressed.connect(self.add_url)
-        add = QtWidgets.QPushButton("Add to queue")
-        add.setObjectName("primary")
-        add.clicked.connect(self.add_url)
-        row.addWidget(self.url_edit, 1)
-        row.addWidget(add)
-        box.addLayout(row)
-
-        self.table = QtWidgets.QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["#", "Title", "Artist", "Album", "Offline"])
-        self.table.verticalHeader().hide()
-        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.table.setShowGrid(False)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
-        header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
-        header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeToContents)
-        self.table.cellDoubleClicked.connect(lambda r, _c: self.play_index(r))
-        box.addWidget(self.table, 1)
-        return page
-
-    def _now_page(self):
-        page = QtWidgets.QWidget()
-        box = QtWidgets.QVBoxLayout(page)
-        box.setContentsMargins(32, 32, 32, 32)
-        self.art = QtWidgets.QLabel("No artwork")
-        self.art.setFixedSize(220, 220)
-        self.art.setAlignment(Qt.AlignCenter)
-        self.art.setStyleSheet("background: #2f2f33; border: 1px solid #3a3a3d; border-radius: 12px; color: #a1a1a6;")
-        box.addWidget(self.art)
-        heading = QtWidgets.QLabel("NOW PLAYING")
-        heading.setObjectName("muted")
-        self.now_title = QtWidgets.QLabel()
-        self.now_title.setObjectName("title")
-        self.now_title.setWordWrap(True)
-        self.now_artist = QtWidgets.QLabel()
-        self.now_artist.setObjectName("muted")
-        next_heading = QtWidgets.QLabel("UP NEXT")
-        next_heading.setObjectName("muted")
-        self.next_list = QtWidgets.QListWidget()
-        self.next_list.itemDoubleClicked.connect(lambda item: self.play_index(item.data(Qt.UserRole)))
-        for widget in (heading, self.now_title, self.now_artist, next_heading):
-            box.addWidget(widget)
-        box.addWidget(self.next_list, 1)
-        return page
-
-    def _transport(self):
-        bar = QtWidgets.QFrame()
-        bar.setObjectName("bar")
-        grid = QtWidgets.QVBoxLayout(bar)
-
-        seek_row = QtWidgets.QHBoxLayout()
-        self.time_label = QtWidgets.QLabel("0:00")
-        self.length_label = QtWidgets.QLabel("0:00")
-        self.seek = QtWidgets.QSlider(Qt.Horizontal)
-        self.seek.setRange(0, 1000)
-        self.seek.setAccessibleName("Seek")
-        self.seek.sliderPressed.connect(lambda: setattr(self, "seeking", True))
-        self.seek.sliderReleased.connect(self.seek_released)
-        seek_row.addWidget(self.time_label)
-        seek_row.addWidget(self.seek, 1)
-        seek_row.addWidget(self.length_label)
-        grid.addLayout(seek_row)
-
-        row = QtWidgets.QHBoxLayout()
-        self.bar_title = QtWidgets.QLabel("Nothing playing")
-        self.bar_title.setMinimumWidth(220)
-        row.addWidget(self.bar_title, 1)
-        prev = QtWidgets.QPushButton("Previous")
-        prev.clicked.connect(self.previous_track)
-        self.play_button = QtWidgets.QPushButton("Play")
-        self.play_button.setObjectName("primary")
-        self.play_button.clicked.connect(self.toggle_play)
-        nxt = QtWidgets.QPushButton("Next")
-        nxt.clicked.connect(lambda: self.next_track(auto=False))
-        for button in (prev, self.play_button, nxt):
-            row.addWidget(button)
-        self.buffer_label = QtWidgets.QLabel()
-        self.buffer_label.setObjectName("muted")
-        row.addWidget(self.buffer_label, 1, Qt.AlignRight)
-        self.speed = QtWidgets.QComboBox()
-        self.speed.setAccessibleName("Playback speed")
-        for rate in ("0.5", "0.75", "1.0", "1.25", "1.5", "2.0"):
-            self.speed.addItem(rate + "×", float(rate))
-        self.speed.setCurrentIndex(2)
-        self.speed.currentIndexChanged.connect(lambda _i: self.player.set_rate(self.speed.currentData()))
-        row.addWidget(self.speed)
-        row.addWidget(QtWidgets.QLabel("Volume"))
-        self.volume = QtWidgets.QSlider(Qt.Horizontal)
-        self.volume.setRange(0, 100)
-        self.volume.setFixedWidth(110)
-        self.volume.setAccessibleName("Volume")
-        self.volume.setValue(self.settings["volume"])
-        self.volume.valueChanged.connect(self.set_volume)
-        row.addWidget(self.volume)
-        grid.addLayout(row)
-        return bar
+    # ---- navigation -------------------------------------------------------
 
     def show_page(self, index):
-        self.stack.setCurrentIndex(index)
-        self.nav_songs.setChecked(index == 0)
-        self.nav_now.setChecked(index == 1)
+        self.show_library()
+        self.pages.setCurrentIndex(index)
+        for page, button in ((self.PAGE_SONGS, self.nav_songs), (self.PAGE_ALBUMS, self.nav_albums),
+                             (self.PAGE_ARTISTS, self.nav_artists)):
+            button.setChecked(page == index)
+        if index != self.PAGE_SONGS:
+            self.refresh_groups()
+
+    def show_library(self):
+        self.views.setCurrentIndex(0)
+        self.footer.show()
+
+    def show_now_playing(self):
+        self.views.setCurrentIndex(1)
+        self.footer.hide()
+
+    def focus_link_box(self):
+        self.show_page(self.PAGE_SONGS)
+        self.url_edit.setFocus()
+        self.url_edit.selectAll()
+
+    def open_group(self, name):
+        self.show_page(self.PAGE_SONGS)
+        self.search_edit.setText(name)
+
+    def apply_filter(self, _text=None):
+        words = self.search_edit.text().strip().lower()
+        for row, track in enumerate(self.queue):
+            match = not words or words in " ".join((track.title, track.artist, track.album)).lower()
+            self.table.setRowHidden(row, not match)
 
     # ---- queue ------------------------------------------------------------
 
@@ -340,7 +583,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return "Downloading %d%%" % self.progress[track.source]
         if track.source in self.failed:
             return "Download failed"
-        return "Not saved"
+        return "Online only"
 
     def ready_offline(self, track):
         return not is_url(track.source) or (is_downloadable(track) and self.cache.has(track.source))
@@ -350,39 +593,122 @@ class MainWindow(QtWidgets.QMainWindow):
         count = len(self.queue)
         return [(self.current + step) % count for step in range(1, min(count, 6))] if count > 1 else []
 
-    def refresh(self):
-        self.table.setRowCount(len(self.queue))
-        for row, track in enumerate(self.queue):
-            for column, text in enumerate((str(row + 1), track.title, track.artist, track.album,
-                                           self.status_for(track))):
-                self.table.setItem(row, column, QtWidgets.QTableWidgetItem(text))
-        if self.queue:
-            self.table.selectRow(self.current)
-        self.count_label.setText("%d tracks in queue%s" % (
-            len(self.queue), " (fallback folder)" if self.on_fallback else ""))
-
+    def current_text(self):
         track = self.queue[self.current] if self.queue else None
         title = track.title if track else "Nothing playing"
         artist = " — ".join(p for p in (track.artist, track.album) if p) if track else ""
         if track and self.is_live(track) and self.now_song:
             artist = "Now: " + self.now_song
+        return track, title, artist
+
+    def _cell(self, text, color=None, align=None, bold=False):
+        item = QtWidgets.QTableWidgetItem(text)
+        if color:
+            item.setForeground(QtGui.QColor(color))
+        if align:
+            item.setTextAlignment(align)
+        if bold:
+            font = item.font()
+            font.setWeight(QtGui.QFont.Medium)
+            item.setFont(font)
+        return item
+
+    def refresh(self):
+        self.table.setRowCount(len(self.queue))
+        for row, track in enumerate(self.queue):
+            playing = row == self.current
+            status = self.status_for(track)
+            time_text = "—" if self.is_live(track) else (clock(track.duration_ms) if track.duration_ms else "")
+            cells = (self._cell(str(row + 1), MUTED),
+                     self._cell(track.title, ACCENT if playing else TEXT, bold=True),
+                     self._cell(track.artist, SOFT),
+                     self._cell(track.album, MUTED),
+                     self._cell(status, TEXT if status in ("Saved", "Local file") else MUTED),
+                     self._cell(time_text, MUTED, Qt.AlignRight | Qt.AlignVCenter))
+            for column, item in enumerate(cells):
+                self.table.setItem(row, column, item)
+        if self.queue:
+            self.table.selectRow(self.current)   # the playing song's row is highlighted
+        self.apply_filter()
+
+        offline = self.settings["offline"]
+        self.count_label.setText("%d %s in queue%s%s" % (
+            len(self.queue), "track" if len(self.queue) == 1 else "tracks",
+            ", saved to this computer for offline play" if offline else ", streaming only",
+            " (fallback folder)" if self.on_fallback else ""))
+
+        track, title, artist = self.current_text()
         self.now_title.setText(title)
         self.now_artist.setText(artist)
-        self.bar_title.setText(title + ("\n" + artist if artist else ""))
-        self.next_list.clear()
-        for index in self.upcoming():
-            item = QtWidgets.QListWidgetItem(self.queue[index].title)
-            item.setData(Qt.UserRole, index)
-            self.next_list.addItem(item)
+        self.bar_title.setText(title)
+        self.bar_artist.setText(artist)
+        self.bar_title.setToolTip(title)
+        self.bar_artist.setToolTip(artist)
 
-        ahead = self.upcoming()[: self.settings["download_ahead"]]
-        if ahead and self.settings["offline"]:
-            ready = sum(1 for index in ahead if self.ready_offline(self.queue[index]))
-            self.buffer_label.setText("Offline buffer: next %d of %d songs ready" % (ready, len(ahead)))
-        else:
-            self.buffer_label.setText("")
+        clear_layout(self.next_box)
+        for index in self.upcoming():
+            upcoming = self.queue[index]
+            card = text_button("", name="card")
+            card.setAccessibleName("Play %s" % upcoming.title)
+            card.setLayout(hbox(vbox(label(upcoming.title), label(upcoming.artist or self.status_for(upcoming), "muted"),
+                                     spacing=2), None,
+                                label("—" if self.is_live(upcoming) else clock(upcoming.duration_ms)
+                                      if upcoming.duration_ms else "", "muted"), margins=(12, 6, 12, 6)))
+            card.setMinimumHeight(56)
+            card.clicked.connect(lambda _c=False, i=index: self.play_index(i))
+            self.next_box.addWidget(card)
+
+        self.update_buffer_line()
         if self.widget:
-            self.widget.show_track(title, artist, self.play_button.text())
+            self.widget.show_track(title, artist, self.play_button.accessibleName() == "Pause")
+        if self.pages.currentIndex() != self.PAGE_SONGS:
+            self.refresh_groups()
+
+    def refresh_groups(self):
+        for table, field in ((self.album_table, "album"), (self.artist_table, "artist")):
+            counts = {}
+            for track in self.queue:
+                name = getattr(track, field)
+                if name:
+                    counts[name] = counts.get(name, 0) + 1
+            table.setRowCount(len(counts))
+            for row, name in enumerate(sorted(counts, key=str.lower)):
+                table.setItem(row, 0, self._cell(name, TEXT, bold=True))
+                table.setItem(row, 1, self._cell(str(counts[name]), MUTED))
+
+    def update_buffer_line(self):
+        """The line under the seek bar: download / stream buffer, as in the design."""
+        if self.retry_timer.isActive():
+            return
+        text, buffered = "", 0
+        track = self.queue[self.current] if self.queue else None
+        if track is None:
+            pass
+        elif self.is_live(track):
+            buffered = self.player.buffer_percent() if self.active else 0
+            text = "Stream buffer %d%%" % buffered if self.active else "Live stream"
+        elif is_downloadable(track):
+            if self.cache.has(track.source):
+                buffered, text = 100, "Download buffer 100% · saved for offline"
+            elif track.source in self.progress:
+                buffered = self.progress[track.source]
+                text = "Download buffer %d%%" % buffered
+            else:
+                buffered = self.player.buffer_percent() if self.active else 0
+                text = "Streaming · not saved"
+        else:
+            buffered, text = 100, "Local file"
+        ahead = self.upcoming()[: self.settings["download_ahead"]]
+        downloadable = [i for i in ahead if is_downloadable(self.queue[i])]
+        if downloadable and self.settings["offline"]:
+            ready = sum(1 for i in downloadable if self.cache.has(self.queue[i].source))
+            text += " · next %d of %d songs ready" % (ready, len(downloadable))
+        for bar in (self.seek, self.np_seek):
+            bar.setBuffer(buffered * 10)
+        self.buffer_label.setText(text)
+        self.buffer_label.setToolTip("")
+        self.np_buffer.setText(text)
+        self.buffer_icon.setVisible(bool(text))
 
     def save_queue(self):
         self.settings["queue"] = [asdict(track) for track in self.queue]
@@ -438,11 +764,125 @@ class MainWindow(QtWidgets.QMainWindow):
         self.player.stop()
         self.active = False
         self.queue, self.current, self.on_fallback = [], 0, False
-        self.play_button.setText("Play")
+        self.set_playing_ui(False)
+        self.set_artwork(None)
         self.save_queue()
         self.refresh()
 
+    # ---- playlists --------------------------------------------------------
+
+    def saved_playlists(self):
+        lists = self.settings["playlists"]
+        return {name: items for name, items in lists.items() if isinstance(name, str) and isinstance(items, list)}
+
+    def rebuild_playlists(self):
+        clear_layout(self.playlist_box)
+        for name in sorted(self.saved_playlists(), key=str.lower):
+            button = self._nav(name, "list", lambda _c=False, n=name: self.load_playlist(n))
+            button.setContextMenuPolicy(Qt.CustomContextMenu)
+            button.customContextMenuRequested.connect(lambda _p, n=name, b=button: self.playlist_menu(n, b))
+            button.setToolTip("Click to play. Right-click to delete.")
+            self.playlist_box.addWidget(button)
+
+    def new_playlist(self):
+        if not self.queue:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Add songs or links to the queue first, then save "
+                                                              "them as a playlist.")
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "New playlist", "Save the current queue as:")
+        name = name.strip()
+        if ok and name:
+            self.save_playlist(name)
+
+    def save_playlist(self, name):
+        lists = dict(self.saved_playlists())
+        lists[name] = [asdict(track) for track in self.queue]
+        self.settings["playlists"] = lists
+        self.save_queue()
+        self.rebuild_playlists()
+
+    def load_playlist(self, name):
+        tracks = [t for t in (track_from(item) for item in self.saved_playlists().get(name, [])) if t]
+        if not tracks:
+            return
+        self.retry_timer.stop()
+        self.queue, self.current, self.on_fallback = tracks, 0, False
+        self.show_page(self.PAGE_SONGS)
+        self.save_queue()
+        self.refresh()
+        self.play_index(0)
+
+    def delete_playlist(self, name):
+        lists = dict(self.saved_playlists())
+        lists.pop(name, None)
+        self.settings["playlists"] = lists
+        self.save_queue()
+        self.rebuild_playlists()
+
+    def playlist_menu(self, name, button):
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Play", lambda: self.load_playlist(name))
+        menu.addAction("Delete playlist", lambda: self.delete_playlist(name))
+        menu.exec(button.mapToGlobal(QtCore.QPoint(0, button.height())))
+
+    # ---- settings shortcuts -----------------------------------------------
+
+    def set_offline(self, on):
+        self.settings["offline"] = on
+        self.save_queue()
+        self.schedule_downloads()
+        self.refresh()
+
+    def set_startup(self, on):
+        try:
+            (autostart.enable if on else autostart.disable)()
+        except Exception as error:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not change the login setting: %s" % error)
+            self.startup_check.blockSignals(True)
+            self.startup_check.setChecked(not on)
+            self.startup_check.blockSignals(False)
+            return
+        self.settings["start_at_login"] = on
+        self.settings["autoplay_on_start"] = on
+        self.save_queue()
+        self.update_startup_note()
+
+    def update_startup_note(self):
+        self.startup_note.setText("On: T-Play opens at login and resumes the last queue."
+                                  if self.startup_check.isChecked() else "Off: T-Play stays closed after a restart.")
+
+    def set_shuffle(self, on):
+        self.settings["shuffle"] = on
+        for button in (self.shuffle_button, self.np_shuffle):
+            if button.isChecked() != on:
+                button.setChecked(on)
+        self.save_queue()
+
+    def set_repeat(self, on):
+        self.settings["repeat"] = on
+        for button in (self.repeat_button, self.np_repeat):
+            if button.isChecked() != on:
+                button.setChecked(on)
+        self.save_queue()
+
+    def set_speed(self, rate):
+        self.speed_rate = rate
+        self.speed.setText("%g×" % rate if rate != 1 else "1.0×")
+        self.player.set_rate(rate)
+
+    def shuffle_play(self):
+        if not self.queue:
+            return
+        self.set_shuffle(True)
+        self.play_index(random.randrange(len(self.queue)))
+
     # ---- playback ---------------------------------------------------------
+
+    def set_playing_ui(self, playing):
+        for button in (self.play_button, self.np_play):
+            set_play_state(button, playing)
+        if self.widget:
+            set_play_state(self.widget.play, playing)
 
     def schedule_downloads(self):
         if not self.settings["offline"] or not self.queue:
@@ -473,8 +913,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.played_source = source
         self.set_artwork(None)
         self.active = self.player.play(source)
-        self.player.set_rate(self.speed.currentData())
-        self.play_button.setText("Pause" if self.active else "Play")
+        self.player.set_rate(self.speed_rate)
+        for bar in (self.seek, self.np_seek):
+            bar.setSeekable(not self.is_live(track))
+            bar.setValue(0)
+        self.set_playing_ui(self.active)
         self.schedule_downloads()
         self.save_queue()
         self.refresh()
@@ -512,34 +955,36 @@ class MainWindow(QtWidgets.QMainWindow):
         self.active = False
         delay = self.retry_delay
         self.retry_delay = min(60, self.retry_delay * 2)
-        self.play_button.setText("Play")
-        self.buffer_label.setText("Stream lost. Reconnecting in %d s…" % delay)
+        self.set_playing_ui(False)
+        text = "Stream lost. Reconnecting in %d s…" % delay
+        self.buffer_label.setText(text)
         self.buffer_label.setToolTip(reason)
+        self.np_buffer.setText(text + (" (%s)" % reason if reason else ""))
         self.statusBar().showMessage("Stream lost: %s" % reason if reason else "Stream lost.", delay * 1000)
         self.retry_timer.start(delay * 1000)
 
     def set_artwork(self, image):
-        """Show a song's cover image, or the empty placeholder for None."""
+        """Show a song's cover image, or the placeholder tile for None."""
         key = image.cacheKey() if image is not None and not image.isNull() else 0
         if key == self.artwork:
             return
         self.artwork = key
-        if key:
-            self.art.setPixmap(QtGui.QPixmap.fromImage(image).scaled(
-                self.art.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        else:
-            self.art.setPixmap(QtGui.QPixmap())
-            self.art.setText("No artwork")
+        self.art_image = image if key else None
+        for tile in (self.art, self.art_small):
+            tile.show_image(self.art_image)
+        if self.widget:
+            self.widget.art.show_image(self.art_image)
 
     def apply_meta(self):
-        """Fill in title, artist, album and artwork from the song's own tags."""
+        """Fill in title, artist, album, length and artwork from the song's own tags."""
         if not self.queue:
             return
         meta = self.player.meta()
-        if not meta:
-            return
         track = self.queue[self.current]
         changed = False
+        length = self.player.length_ms()
+        if length and not self.is_live(track) and track.duration_ms != length:
+            track.duration_ms, changed = length, True
         # Ignore a "title" that is only the file name.
         untagged = (os.path.basename(self.played_source), self.played_source, track.source)
         title = meta.get("title", "")
@@ -569,7 +1014,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if index is None:
             self.player.stop()
             self.active = False
-            self.play_button.setText("Play")
+            self.set_playing_ui(False)
         else:
             self.play_index(index)
 
@@ -583,26 +1028,32 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.retry_timer.isActive():
             # Pressed while waiting to reconnect: stop trying until Play is pressed again.
             self.retry_timer.stop()
-            self.buffer_label.setText("")
+            self.update_buffer_line()
             return
         if not self.active:
             self.play_index(self.current)
         elif self.player.is_playing():
             self.player.pause()
-            self.play_button.setText("Play")
+            self.set_playing_ui(False)
         else:
             self.player.resume()
-            self.play_button.setText("Pause")
-        if self.widget:
-            self.refresh()
+            self.set_playing_ui(True)
 
     def set_volume(self, value):
         self.player.set_volume(value)
         self.settings["volume"] = value
+        for slider in (self.volume, self.np_volume):
+            if slider.value() != value:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+
+    def seek_to(self, value):
+        self.player.set_position(value / 1000)
+        self.seeking = False
 
     def seek_released(self):
-        self.player.set_position(self.seek.value() / 1000)
-        self.seeking = False
+        self.seek_to(self.seek.value())
 
     def handle_error(self):
         """The current song could not play: skip it, or switch to the fallback folder."""
@@ -619,7 +1070,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.player.stop()
             self.active = False
-            self.play_button.setText("Play")
+            self.set_playing_ui(False)
             self.statusBar().showMessage("None of the songs in the queue could be played.", 10000)
 
     def tick(self):
@@ -639,12 +1090,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self.player.time_ms() > 10000:
                     self.retry_delay = 3
                 self.apply_meta()
-            if is_url(self.played_source):
-                self.buffer_label.setText("Stream buffer: %d%%" % self.player.buffer_percent())
+            self.update_buffer_line()
             if not self.seeking:
-                self.seek.setValue(int(self.player.position() * 1000))
-            self.time_label.setText(clock(self.player.time_ms()))
-            self.length_label.setText(clock(self.player.length_ms()))
+                for bar in (self.seek, self.np_seek):
+                    bar.setValue(int(self.player.position() * 1000))
+            played = clock(self.player.time_ms())
+            length = "LIVE" if live else clock(self.player.length_ms())
+            for text, value in ((self.time_label, played), (self.np_time, played),
+                                (self.length_label, length), (self.np_length, length)):
+                text.setText(value)
+            if self.widget:
+                self.widget.show_progress(self.seek.value(), self.seek.buffer())
 
     # ---- downloads --------------------------------------------------------
 
@@ -653,7 +1109,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.progress[url] = percent
             for row, track in enumerate(self.queue):
                 if track.source == url:
-                    self.table.setItem(row, 4, QtWidgets.QTableWidgetItem(self.status_for(track)))
+                    self.table.setItem(row, 4, self._cell(self.status_for(track), MUTED))
+            self.update_buffer_line()
 
     def on_downloaded(self, url, ok):
         self.progress.pop(url, None)
@@ -669,6 +1126,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.widget = None
         else:
             self.widget = MiniWidget(self)
+            self.widget.art.show_image(self.art_image)
             self.widget.show()
             self.refresh()
 
@@ -678,14 +1136,23 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
             self.cache.enforce_limit()
             self.failed.clear()
+            for check, on in ((self.offline_check, self.settings["offline"]),
+                              (self.startup_check, self.settings["start_at_login"] and self.settings["autoplay_on_start"])):
+                check.blockSignals(True)
+                check.setChecked(on)
+                check.blockSignals(False)
+            self.update_startup_note()
+            for buttons, on in (((self.shuffle_button, self.np_shuffle), self.settings["shuffle"]),
+                                ((self.repeat_button, self.np_repeat), self.settings["repeat"])):
+                for button in buttons:
+                    button.blockSignals(True)
+                    button.setChecked(on)
+                    button.blockSignals(False)
             self.schedule_downloads()
             self.refresh()
 
     def open_about(self):
-        QtWidgets.QMessageBox.about(self, "About " + APP_NAME,
-                                    "<h2>%s</h2><p>Version %s</p><p>Created by %s</p>"
-                                    "<p>Playback is built into T-Play.</p>"
-                                    % (APP_NAME, __version__, AUTHOR))
+        AboutDialog(self).exec()
 
     def closeEvent(self, event):
         if self.tray and not self.quitting:
@@ -704,44 +1171,57 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 class MiniWidget(QtWidgets.QWidget):
-    """Small always-on-top player for the desktop. Drag it anywhere."""
+    """Small always-on-top player card for the desktop. Drag it anywhere."""
 
     def __init__(self, main):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.main = main
         self.drag_from = None
-        self.setStyleSheet(STYLE)
-        self.setFixedSize(340, 130)
-        box = QtWidgets.QVBoxLayout(self)
-        self.title = QtWidgets.QLabel()
-        self.title.setStyleSheet("font-weight: 600; font-size: 15px;")
-        self.artist = QtWidgets.QLabel()
-        self.artist.setObjectName("muted")
-        box.addWidget(self.title)
-        box.addWidget(self.artist)
-        row = QtWidgets.QHBoxLayout()
-        prev = QtWidgets.QPushButton("Previous")
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFont(app_font())
+        self.setStyleSheet(style_sheet() + "QWidget#card { background: #232326; border: 1px solid #3a3a3d; "
+                                           "border-radius: 20px; }")
+        self.setFixedSize(360, 200)
+        self.art = ArtTile(60, 12)
+        self.title = label("")
+        self.title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        self.artist = label("", "muted")
+        self.artist.setStyleSheet("font-size: 12px;")
+        self.status = label("", "soft")
+        self.status.setStyleSheet("font-size: 11px; font-weight: 600;")
+        for text in (self.title, self.artist):
+            text.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        self.bar = SeekBar(knob=False)
+        self.bar.setSeekable(False)
+        self.bar.setFixedHeight(8)
+        prev = icon_button("previous", "Previous track")
         prev.clicked.connect(main.previous_track)
-        self.play = QtWidgets.QPushButton("Play")
-        self.play.setObjectName("primary")
+        self.play = play_button(44)
         self.play.clicked.connect(main.toggle_play)
-        nxt = QtWidgets.QPushButton("Next")
+        nxt = icon_button("next", "Next track")
         nxt.clicked.connect(lambda: main.next_track(auto=False))
-        show = QtWidgets.QPushButton("Open")
+        show = text_button("Open T-Play", name="link")
         show.clicked.connect(self.open_main)
-        for button in (prev, self.play, nxt, show):
-            row.addWidget(button)
-        box.addLayout(row)
+        card = QtWidgets.QWidget()
+        card.setObjectName("card")
+        card.setLayout(vbox(hbox(self.art, vbox(self.title, self.artist, self.status, spacing=3), spacing=12),
+                            self.bar, hbox(prev, self.play, nxt, None, show, spacing=4),
+                            spacing=12, margins=(16, 16, 16, 16)))
+        self.setLayout(vbox(card))
 
-    def show_track(self, title, artist, play_text):
+    def show_track(self, title, artist, playing):
         self.title.setText(title)
         self.artist.setText(artist)
-        self.play.setText(play_text)
+        set_play_state(self.play, playing)
+        self.status.setText(("Playing" if playing else "Paused") +
+                            (" · saved offline" if self.main.settings["offline"] else ""))
+
+    def show_progress(self, played, buffered):
+        self.bar.setValue(played)
+        self.bar.setBuffer(buffered)
 
     def open_main(self):
-        self.main.showNormal()
-        self.main.raise_()
-        self.main.activateWindow()
+        self.main.show_window()
 
     def mousePressEvent(self, event):
         self.drag_from = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -754,54 +1234,104 @@ class MiniWidget(QtWidgets.QWidget):
         self.drag_from = None
 
 
+class AboutDialog(QtWidgets.QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("About T-Play")
+        self.setStyleSheet(style_sheet())
+        self.setFont(app_font())
+        self.setFixedSize(440, 420)
+        logo = QtWidgets.QLabel()
+        logo.setPixmap(app_icon().pixmap(72, 72))
+        name = label("T-Play")
+        name.setStyleSheet("font-size: 28px; font-weight: 700;")
+        version = label("Version %s" % __version__, "muted")
+        made_by = label("CREATED BY", "section")
+        author = label(AUTHOR)
+        author.setStyleSheet("font-size: 18px; font-weight: 600;")
+        copyright_line = label("© 2026 %s. All rights reserved." % AUTHOR.split("(")[-1].rstrip(")"), "muted")
+        copyright_line.setStyleSheet("font-size: 12px;")
+        close = text_button("Close", primary=True)
+        close.clicked.connect(self.accept)
+        items = vbox(None, logo, name, version, made_by, author, copyright_line, close, None, spacing=12,
+                     margins=(24, 24, 24, 24))
+        for widget in (logo, name, version, made_by, author, copyright_line, close):
+            items.setAlignment(widget, Qt.AlignHCenter)
+        items.insertSpacing(5, -8)
+        self.setLayout(items)
+
+
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.setWindowTitle("Settings")
-        self.setStyleSheet(STYLE)
-        form = QtWidgets.QFormLayout(self)
+        self.setStyleSheet(style_sheet() + "QFrame#row { border-bottom: 1px solid #2a2a2d; }")
+        self.setFont(app_font())
+        self.setMinimumWidth(640)
 
-        self.login = QtWidgets.QCheckBox("Open T-Play when I log in")
+        self.login = QtWidgets.QCheckBox()
         self.login.setChecked(settings["start_at_login"])
-        self.autoplay = QtWidgets.QCheckBox("Start playing when T-Play opens")
+        self.autoplay = QtWidgets.QCheckBox()
         self.autoplay.setChecked(settings["autoplay_on_start"])
-        before_login = QtWidgets.QCheckBox("Play in background before login (not available yet)")
+        before_login = QtWidgets.QCheckBox()
         before_login.setEnabled(False)
-        self.offline = QtWidgets.QCheckBox("Save songs for offline play")
+        before_login.setToolTip("Windows and macOS give apps no sound before someone logs in. "
+                                "Use automatic login with “Open T-Play when I log in” instead.")
+        self.offline = QtWidgets.QCheckBox()
         self.offline.setChecked(settings["offline"])
-        self.cache_gb = self._spin(1, 500, settings["cache_limit_gb"], " GB")
-        self.ahead = self._spin(1, 20, settings["download_ahead"], " songs")
+        self.cache_gb = QtWidgets.QComboBox()
+        sizes = sorted({1, 5, 10, 20, 50, 100, settings["cache_limit_gb"]})
+        for size in sizes:
+            self.cache_gb.addItem("%d GB" % size, size)
+        self.cache_gb.setCurrentIndex(sizes.index(settings["cache_limit_gb"]))
+        self.cache_gb.setMinimumWidth(140)
+        self.ahead = QtWidgets.QSpinBox()
+        self.ahead.setRange(1, 20)
+        self.ahead.setValue(settings["download_ahead"])
+        self.ahead.setMinimumWidth(140)
         self.fallback = QtWidgets.QLineEdit(settings["fallback_folder"])
         self.fallback.setPlaceholderText("No folder chosen")
-        browse = QtWidgets.QPushButton("Browse")
+        self.fallback.setMinimumWidth(200)
+        browse = text_button("Browse")
         browse.clicked.connect(self.browse)
-        fallback_row = QtWidgets.QHBoxLayout()
-        fallback_row.addWidget(self.fallback, 1)
-        fallback_row.addWidget(browse)
-        self.repeat = QtWidgets.QCheckBox("Repeat the queue all day")
+        self.repeat = QtWidgets.QCheckBox()
         self.repeat.setChecked(settings["repeat"])
-        self.shuffle = QtWidgets.QCheckBox("Shuffle")
+        self.shuffle = QtWidgets.QCheckBox()
         self.shuffle.setChecked(settings["shuffle"])
 
-        for box in (self.login, self.autoplay, before_login, self.offline):
-            form.addRow(box)
-        form.addRow("Cache size limit", self.cache_gb)
-        form.addRow("Songs to download ahead", self.ahead)
-        form.addRow("Fallback folder when links fail", fallback_row)
-        form.addRow(self.repeat)
-        form.addRow(self.shuffle)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        def row(text, *controls, note=""):
+            words = label(text)
+            if not controls[0].isEnabled():
+                words.setStyleSheet("color: #6e6e73;")
+            parts = [vbox(words, label(note, "muted"), spacing=2)] if note else [words]
+            line = frame("row", hbox(*parts, None, *controls, spacing=8, margins=(0, 4, 0, 4)))
+            line.setMinimumHeight(52)
+            words.setBuddy(controls[0])
+            return line
 
-    def _spin(self, low, high, value, suffix):
-        spin = QtWidgets.QSpinBox()
-        spin.setRange(low, high)
-        spin.setValue(value)
-        spin.setSuffix(suffix)
-        return spin
+        body = vbox(label("STARTUP", "section"),
+                    row("Open T-Play when I log in", self.login),
+                    row("Start playing when T-Play opens", self.autoplay),
+                    row("Play in background before login", before_login,
+                        note="Not possible: Windows and macOS give apps no sound before login."),
+                    spacing=0)
+        offline = vbox(label("OFFLINE AND BUFFER", "section"),
+                       row("Save songs for offline play", self.offline),
+                       row("Cache size limit", self.cache_gb),
+                       row("Songs to download ahead", self.ahead),
+                       row("Fallback folder when a link fails", self.fallback, browse),
+                       spacing=0)
+        playback = vbox(label("PLAYBACK", "section"),
+                        row("Repeat the queue all day", self.repeat),
+                        row("Shuffle", self.shuffle),
+                        spacing=0)
+        cancel = text_button("Cancel")
+        cancel.clicked.connect(self.reject)
+        done = text_button("Done", primary=True)
+        done.clicked.connect(self.accept)
+        done.setDefault(True)
+        self.setLayout(vbox(body, offline, playback, hbox(None, cancel, done), spacing=20, margins=(24, 24, 24, 24)))
 
     def browse(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Fallback folder")
@@ -819,7 +1349,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not change the login setting: %s" % error)
         s["autoplay_on_start"] = self.autoplay.isChecked()
         s["offline"] = self.offline.isChecked()
-        s["cache_limit_gb"] = self.cache_gb.value()
+        s["cache_limit_gb"] = self.cache_gb.currentData()
         s["download_ahead"] = self.ahead.value()
         s["fallback_folder"] = self.fallback.text().strip()
         s["repeat"] = self.repeat.isChecked()

@@ -24,6 +24,7 @@ class Track:
     title: str = ""
     artist: str = ""
     album: str = ""
+    duration_ms: int = 0  # filled in once the song has played
 
     def __post_init__(self):
         if not self.title:
