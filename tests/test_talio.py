@@ -1,0 +1,121 @@
+"""Talio Enterprise Suite connection, against a pretend Talio server."""
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+pytest.importorskip("PySide6")
+from PySide6 import QtWidgets
+
+from tplay import talio
+from tplay.settings import Settings
+
+from test_netcontrol import make_window
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+class FakeTalio:
+    def __init__(self):
+        self.received, self.answers = [], []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path != "/api/sync" or self.headers.get("Authorization") != "Bearer DEV-1":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                fake.received.append(body)
+                answer = fake.answers.pop(0) if fake.answers else {"config": None, "commands": []}
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d/api" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def wait(check, seconds=10):
+    end = time.time() + seconds
+    while time.time() < end:
+        QtWidgets.QApplication.processEvents()
+        if check():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_talio_sets_config_and_runs_commands(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        stream = {"source": "http://muxu.mewstream.com:8090/stream", "title": "Lobby radio"}
+        fake.answers.append({
+            "config_version": "v7",
+            "config": {"playlists": {"Talio lobby": [stream], "bad": "x"}, "max_volume": 70, "volume": 65,
+                       "schedule_on": True, "network_key": "STOLEN", "audio_output": "x"},
+            "commands": [{"id": "c1", "action": "play_playlist", "value": "Talio lobby"},
+                         {"id": "c2", "action": "volume", "value": 90},
+                         {"id": "c3", "action": "format_disk"}],
+            "poll_seconds": 60})
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        win.talio.restart()
+        win.talio.sync_now()
+        assert wait(lambda: win.settings["talio_config_version"] == "v7")
+        first = fake.received[0]
+        assert first["device"]["zone"] == "Lobby" and first["status"]["zone"] == "Lobby"
+        assert first["config_version"] == ""
+        s = win.settings
+        assert "Talio lobby" in s["playlists"] and "bad" not in s["playlists"]
+        assert s["max_volume"] == 70 and s["network_key"] == "TEST-KEY" and s["audio_output"] == ""
+        assert win.queue[0].source == stream["source"]                 # command ran
+        assert win.volume.value() == 70                                 # 90 asked, limit 70
+        assert win.talio.timer.interval() == 60000
+        win.talio.sync_now()                                            # results go back with the next sync
+        assert wait(lambda: len(fake.received) == 2)
+        results = {r["id"]: r for r in fake.received[1]["results"]}
+        assert results["c1"]["ok"] and results["c2"]["ok"] and not results["c3"]["ok"]
+        assert fake.received[1]["config_version"] == "v7"
+        assert wait(lambda: win.talio.results == [])
+        assert "Connected" in win.talio.describe()
+    finally:
+        win.quitting = True
+        win.talio.timer.stop()
+        win.control.close()
+        win.close()
+        fake.close()
+
+
+def test_wrong_token_and_no_server(qapp, tmp_path):
+    fake = FakeTalio()
+    try:
+        with pytest.raises(PermissionError):
+            talio.sync(fake.url, "WRONG", {})
+        with pytest.raises(RuntimeError):
+            talio.sync("http://127.0.0.1:1/api", "DEV-1", {}, timeout=3)
+    finally:
+        fake.close()
+
+
+def test_token_is_not_exported(tmp_path):
+    settings = Settings(str(tmp_path))
+    settings.update({"talio_token": "secret", "talio_on": True})
+    data = settings.export_data()
+    assert "talio_token" not in data and data["talio_on"] is True

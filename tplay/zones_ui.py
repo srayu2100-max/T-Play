@@ -447,6 +447,12 @@ class ZonesPage(QtWidgets.QWidget):
         if error:
             self.main.statusBar().showMessage("Alert email not sent: %s" % error, 60000)
 
+    def current_alerts(self):
+        """Warnings now showing, for Talio: [{"zone", "outlet", "problem", "since"}]."""
+        return [{"zone": (e.get("status") or {}).get("zone") or self.names.get(a) or a, "outlet": self.outlet_of(a),
+                 "problem": e["problem"], "since": int(e.get("since", 0))}
+                for a, e in sorted(self.zones.items()) if e.get("alerted") and e.get("problem")]
+
     def update_alert_box(self):
         lines = ["%s %s (since %s)." % (self.zone_name(a), e["problem"], time.strftime("%H:%M", time.localtime(e["since"])))
                  for a, e in sorted(self.zones.items()) if e.get("alerted") and e.get("problem")]

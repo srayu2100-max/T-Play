@@ -62,6 +62,10 @@ DEFAULTS = {
     "noise_on": False,            # follow the room's noise with a microphone
     "noise_device": "",
     "noise_range": 15,            # at most this many volume points up or down
+    "talio_on": False,            # managed from the Talio Enterprise Suite web app
+    "talio_url": "https://talioenterprisesuite.cloud/api/tplay/v1",
+    "talio_token": "",            # this zone's device token from Talio (never exported)
+    "talio_config_version": "",   # the last settings version received from Talio
 }
 
 
@@ -82,7 +86,7 @@ def config_dir():
 PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode")
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
-                "telegram_token", "line_token", "noise_device")
+                "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version")
 
 
 def accepts(key, value):

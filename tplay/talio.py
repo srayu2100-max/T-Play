@@ -1,0 +1,144 @@
+"""Talio connection: T-Play zones managed from the Talio Enterprise Suite web app.
+
+Each T-Play zone talks to Talio with one request, every POLL seconds (see docs/TALIO-API.md):
+
+    POST {talio_url}/sync          Authorization: Bearer {device token}
+      sends: who this zone is, what it plays, alerts, results of earlier commands, its config version
+      gets:  new settings to apply (playlists, schedule, limits, …) and commands to run (play, volume, …)
+
+Only T-Play starts connections (outgoing HTTPS), so no ports need opening at the venue and no VPN is needed.
+"""
+
+import json
+import platform
+import socket
+import urllib.error
+import urllib.request
+
+from PySide6 import QtCore
+
+from . import __version__
+from .net import ssl_context
+
+DEFAULT_URL = "https://talioenterprisesuite.cloud/api/tplay/v1"
+POLL_SECONDS = 30
+# Settings Talio may set. Anything else in "config" is ignored.
+CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "closed_mode", "fallback_folder",
+               "max_volume", "volume", "crossfade_s", "level_loudness", "announce_duck", "outlet_name",
+               "business_type", "business_name", "zone_alerts", "play_log")
+COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
+            "check_update", "backup_now")
+
+
+def sync(url, token, body, timeout=20):
+    """One round trip. Returns Talio's answer (a dict). Raises with a plain reason."""
+    request = urllib.request.Request(url.rstrip("/") + "/sync", data=json.dumps(body).encode("utf-8"),
+                                     headers={"Authorization": "Bearer " + token,
+                                              "Content-Type": "application/json",
+                                              "User-Agent": "T-Play/%s" % __version__})
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_context()))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            answer = json.loads(response.read(4 * 1024 * 1024).decode("utf-8") or "{}")
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise PermissionError("Talio did not accept the device token.")
+        raise RuntimeError("Talio answered %d %s" % (error.code, error.reason))
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Could not reach Talio: %s" % (getattr(error, "reason", None) or error))
+    if not isinstance(answer, dict):
+        raise RuntimeError("Talio sent something T-Play does not understand.")
+    return answer
+
+
+def device_info(settings, zone):
+    return {"zone": zone or "Main", "outlet": settings["outlet_name"], "business_type": settings["business_type"],
+            "business_name": settings["business_name"], "version": __version__, "computer": socket.gethostname(),
+            "system": "%s %s" % (platform.system(), platform.release())}
+
+
+class Connection(QtCore.QObject):
+    """Runs the sync in the background and hands Talio's answer to the window on its own thread."""
+
+    answered = QtCore.Signal(object, str)       # answer (or None), error
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.sync_now)
+        self.answered.connect(self.on_answer)
+        self.results = []           # results of commands, sent with the next sync
+        self.busy = False
+        self.last_ok = None         # time of the last good sync
+        self.last_error = ""
+
+    def restart(self):
+        self.timer.stop()
+        s = self.window.settings
+        if s["talio_on"] and s["talio_token"] and s["talio_url"]:
+            self.timer.start(POLL_SECONDS * 1000)
+            QtCore.QTimer.singleShot(1500, self.sync_now)
+
+    def body(self):
+        w = self.window
+        return {"device": device_info(w.settings, w.zone), "status": w.control_status(),
+                "alerts": w.zones_page.current_alerts() if hasattr(w, "zones_page") else [],
+                "results": list(self.results), "config_version": w.settings["talio_config_version"]}
+
+    def sync_now(self):
+        s = self.window.settings
+        if self.busy or not (s["talio_on"] and s["talio_token"] and s["talio_url"]):
+            return
+        self.busy = True
+        url, token, body = s["talio_url"], s["talio_token"], self.body()
+        sent = len(self.results)
+
+        def work():
+            try:
+                answer = sync(url, token, body)
+                answer["_sent_results"] = sent
+                self.answered.emit(answer, "")
+            except Exception as error:
+                self.answered.emit(None, str(error))
+        QtCore.QThreadPool.globalInstance().start(work)
+
+    def on_answer(self, answer, error):
+        self.busy = False
+        if answer is None:
+            self.last_error = error
+            return
+        self.last_error = ""
+        self.last_ok = QtCore.QDateTime.currentDateTime()
+        del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
+        config = answer.get("config")
+        if isinstance(config, dict):
+            self.window.apply_talio_config(config, str(answer.get("config_version", "")))
+        for command in answer.get("commands") or []:
+            if isinstance(command, dict):
+                self.run(command)
+        poll = answer.get("poll_seconds")
+        if isinstance(poll, int) and 10 <= poll <= 3600 and self.timer.interval() != poll * 1000:
+            self.timer.start(poll * 1000)
+
+    def run(self, command):
+        action, value, ident = str(command.get("action", "")), command.get("value"), command.get("id")
+        try:
+            if action not in COMMANDS:
+                raise ValueError("Unknown command: %s" % action)
+            self.window.run_talio_command(action, value)
+            self.results.append({"id": ident, "ok": True, "error": ""})
+        except Exception as error:
+            self.results.append({"id": ident, "ok": False, "error": str(error)})
+
+    def describe(self):
+        s = self.window.settings
+        if not s["talio_on"]:
+            return "Off"
+        if not s["talio_token"]:
+            return "Needs the device token from Talio"
+        if self.last_error:
+            return self.last_error
+        if self.last_ok is None:
+            return "Connecting…"
+        return "Connected · last contact %s" % self.last_ok.toString("HH:mm:ss")

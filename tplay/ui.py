@@ -211,6 +211,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
         self.restart_control()
+        from .talio import Connection
+        self.talio = Connection(self)
+        self.talio.restart()
         self.backup_timer = QtCore.QTimer(self)        # a copy of the settings every day
         self.backup_timer.timeout.connect(self.daily_backup)
         self.backup_timer.start(6 * 3600 * 1000)
@@ -1420,6 +1423,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.active and self.played_source:
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
+            self.talio.restart()
             self.zones_page.update_watch()
             self.zones_page.refresh()
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
@@ -1701,6 +1705,42 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             raise ValueError("Unknown command: %s" % action)
         return self.control_status()
+
+    # ---- Talio Enterprise Suite ----------------------------------------------
+
+    def apply_talio_config(self, config, version):
+        """Settings sent from the Talio web app: playlists, schedule, limits, … Only known settings are used."""
+        from . import backup
+        from .talio import CONFIG_KEYS
+        values = dict(config)
+        if isinstance(values.get("playlists"), dict):        # keep only well-formed playlists
+            values["playlists"] = {str(name): [t for t in tracks if isinstance(t, dict) and t.get("source")]
+                                   for name, tracks in values["playlists"].items() if isinstance(tracks, list)}
+        self.save_queue()
+        backup.make(self.settings.directory, "before-talio")
+        taken = self.settings.update(values, CONFIG_KEYS)
+        self.settings["talio_config_version"] = version
+        if "max_volume" in taken or "volume" in taken:
+            self.apply_limits()
+            self.set_volume(self.settings["volume"])
+        if "playlists" in taken:
+            self.rebuild_playlists()
+        self.save_queue()
+        self.reload_schedule()
+        self.zones_page.refresh()
+        if taken:
+            self.statusBar().showMessage("Settings updated from Talio: %s." % ", ".join(taken), 15000)
+        return taken
+
+    def run_talio_command(self, action, value):
+        if action == "check_update":
+            self.check_for_updates(manual=False)
+        elif action == "backup_now":
+            self.backup_all("talio")
+        elif action == "set_plan":
+            self.control_command("set_plan", value)
+        else:
+            self.control_command(action, value)
 
     def plan_data(self):
         """This zone's schedule, with what it can play, for planning it from another computer."""
@@ -2099,6 +2139,18 @@ class SettingsDialog(QtWidgets.QDialog):
         change_business = text_button("Change…")
         change_business.clicked.connect(self.change_business)
         self.show_business()
+        self.talio_on = QtWidgets.QCheckBox()
+        self.talio_on.setChecked(settings["talio_on"])
+        self.talio_url = QtWidgets.QLineEdit(settings["talio_url"])
+        self.talio_url.setMaximumWidth(320)
+        self.talio_token = QtWidgets.QLineEdit(settings["talio_token"])
+        self.talio_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.talio_token.setPlaceholderText("From the T-Play module in Talio")
+        self.talio_token.setMaximumWidth(320)
+        connection = getattr(parent, "talio", None)
+        self.talio_state = label(connection.describe() if connection else "Off", "soft", word_wrap=True)
+        talio_now = text_button("Connect now")
+        talio_now.clicked.connect(self.talio_connect_now)
         self.network_key = QtWidgets.QLineEdit(settings["network_key"])
         self.network_key.setPlaceholderText("Same key on every T-Play computer")
         self.network_key.setMaximumWidth(260)
@@ -2191,6 +2243,17 @@ class SettingsDialog(QtWidgets.QDialog):
                                 note="Type of business, its name and this %s's name. Zones are grouped by %s in "
                                      "the zone controller." % (place.lower(), place.lower())),
                             spacing=0)
+        talio_box = vbox(label("TALIO ENTERPRISE SUITE", "section"),
+                         row("Manage this %s from the Talio web app" % ("zone" if settings["zone_name"] else "window"),
+                             self.talio_on,
+                             note="Talio can then set playlists, play links, the schedule and volume limits, and "
+                                  "play, pause or change music from anywhere. Only outgoing connections: no ports "
+                                  "to open, no VPN."),
+                         row("Device token", self.talio_token,
+                             note="Each zone gets its own token in Talio. Kept on this computer, never exported."),
+                         row("Talio address", self.talio_url),
+                         row("Status", self.talio_state, talio_now),
+                         spacing=0)
         body = vbox(label("STARTUP", "section"),
                     row("Open T-Play when I log in", self.login),
                     row("Start playing when T-Play opens", self.autoplay),
@@ -2272,7 +2335,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2282,6 +2345,24 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def talio_connect_now(self):
+        """Try the Talio connection with what is typed now, and show the answer."""
+        from . import talio
+        from .netcontrol import call_waiting
+        window = self.parent()
+        if not self.talio_token.text().strip():
+            self.talio_state.setText("Type the device token first.")
+            return
+        body = {"device": talio.device_info(self.settings, self.zone), "test": True,
+                "status": window.control_status() if hasattr(window, "control_status") else {}, "results": [],
+                "alerts": [], "config_version": ""}
+        url, token = self.talio_url.text().strip(), self.talio_token.text().strip()
+        try:
+            call_waiting(lambda: talio.sync(url, token, body), timeout=30)
+            self.talio_state.setText("Connected. Press Done to keep the connection on.")
+        except Exception as error:
+            self.talio_state.setText(str(error))
 
     def open_play_log(self):
         from . import playlog
@@ -2447,6 +2528,9 @@ class SettingsDialog(QtWidgets.QDialog):
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()
         s["level_loudness"] = self.level.isChecked()
+        s["talio_on"] = self.talio_on.isChecked()
+        s["talio_token"] = self.talio_token.text().strip()
+        s["talio_url"] = self.talio_url.text().strip() or s["talio_url"]
         s["max_volume"] = self.max_volume.value()
         s["crossfade_s"] = self.crossfade.value()
         s["play_log"] = self.log_on.isChecked()

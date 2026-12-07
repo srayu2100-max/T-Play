@@ -8,7 +8,8 @@ import shutil
 KEEP_DAYS = 30
 KEEP_AT_LEAST = 5
 REASONS = {"daily": "Daily backup", "before-update": "Before an update", "before-restore": "Before a restore",
-           "before-import": "Before an import"}
+           "before-import": "Before an import",
+           "before-talio": "Before settings from Talio", "talio": "Asked for by Talio"}
 
 
 def folder(settings_dir):
