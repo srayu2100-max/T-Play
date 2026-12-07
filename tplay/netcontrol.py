@@ -19,6 +19,7 @@ import socket
 import threading
 import urllib.error
 import urllib.request
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PySide6 import QtCore
@@ -64,6 +65,17 @@ class Bridge(QtCore.QObject):
         if not ok:
             raise RuntimeError(value)
         return value
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows "reuse address" lets a second program take a port that is already in use, so two zone windows
+    # would answer on the same port. Ask for the port to ourselves there instead.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class ControlServer:
@@ -117,7 +129,7 @@ class ControlServer:
 
         for port in ports:
             try:
-                self.httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+                self.httpd = Server(("0.0.0.0", port), Handler)
                 break
             except OSError:
                 continue

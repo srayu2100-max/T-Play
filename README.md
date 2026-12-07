@@ -57,9 +57,11 @@ All of T-Play's code is in this repository. Decoding the audio formats uses the 
 
 ## About
 
+T-Play is part of the **Talio Enterprise Suite**. It is free to use after approval by email from Aitthiphol Kamolsatian.
+
 T-Play is created by Max (Aitthiphol Kamolsatian). Contact: [srayu2100@gmail.com](mailto:srayu2100@gmail.com)
 
-**Disclaimer:** T-Play is provided “as is”, without warranty of any kind. You are responsible for having the rights and licences to play music in public, including any streams or files you add. T-Play is not affiliated with VLC, Spotify or YouTube.
+**Disclaimer:** T-Play is provided “as is”, without warranty of any kind. You are responsible for having the rights and licences to play music in public, including any streams or files you add.
 
 ## Font
 
