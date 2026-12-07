@@ -555,24 +555,43 @@ def test_zone_window_shows_its_name(app, tmp_path):
         win.close()
 
 
-def test_running_copies_answer_show_and_quit_messages(app, tmp_path):
-    from tplay import zones
-    from tplay.__main__ import single_instance
-    import threading
-    server = single_instance(str(tmp_path))
-    received = []
-    zones.serve(server, received.append)
-    # send() waits for the answer, so it runs on another thread while this one keeps T-Play's events going.
-    results = []
-    sender = threading.Thread(target=lambda: results.append(zones.send(str(tmp_path), "quit", 3000)))
-    sender.start()
-    from PySide6 import QtCore
-    clock = QtCore.QElapsedTimer()
-    clock.start()
-    while (sender.is_alive() or not received) and clock.elapsed() < 10000:
-        app.processEvents()
-    sender.join(5)
-    assert received == ["quit"] and results == [True]
-    assert not zones.send(str(tmp_path / "nobody"), "show")
-    server.close()
+def test_running_copies_answer_show_and_quit_messages(tmp_path):
+    """Another T-Play process (as a zone would be) receives "quit" and closes, like during an update."""
+    import subprocess
+    import sys
+    import time
 
+    from tplay import zones
+    folder = str(tmp_path / "zone")
+    os.makedirs(folder)
+    script = (
+        "import sys, os\n"
+        "from PySide6 import QtCore\n"
+        "app = QtCore.QCoreApplication([])\n"
+        "from tplay import zones\n"
+        "from tplay.__main__ import single_instance\n"
+        "server = single_instance(sys.argv[1])\n"
+        "def got(message):\n"
+        "    open(os.path.join(sys.argv[1], 'got.txt'), 'a').write(message + '\\n')\n"
+        "    if message == 'quit':\n"
+        "        app.quit()\n"
+        "zones.serve(server, got)\n"
+        "open(os.path.join(sys.argv[1], 'ready'), 'w').close()\n"
+        "QtCore.QTimer.singleShot(30000, app.quit)\n"
+        "app.exec()\n")
+    env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    other = subprocess.Popen([sys.executable, "-c", script, folder], env=env)
+    try:
+        for _ in range(300):
+            if os.path.exists(os.path.join(folder, "ready")):
+                break
+            time.sleep(0.05)
+        assert zones.send(folder, "ping", 3000)
+        assert zones.send(folder, "quit", 3000)
+        assert other.wait(15) == 0
+        with open(os.path.join(folder, "got.txt")) as f:
+            assert f.read().split() == ["ping", "quit"]
+        assert not zones.send(folder, "show", 500)      # it has closed
+    finally:
+        if other.poll() is None:
+            other.kill()
