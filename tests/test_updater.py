@@ -56,7 +56,8 @@ def test_install_kind(tmp_path):
     (tmp_path / "unins000.exe").write_text("x")
     assert updater.install_kind(str(exe), "win32", frozen=True) == "setup"
     assert updater.install_kind("/Applications/T-Play.app/Contents/MacOS/T-Play", "darwin", frozen=True) == "app"
-    assert updater.app_bundle("/Applications/T-Play.app/Contents/MacOS/T-Play") == "/Applications/T-Play.app"
+    assert updater.app_bundle("/Applications/T-Play.app/Contents/MacOS/T-Play") == os.path.abspath(
+        "/Applications/T-Play.app")
     assert updater.install_kind("/opt/T-Play/T-Play", "linux", frozen=True) == "folder"
     assert updater.install_kind("/usr/bin/python3", "linux", frozen=False) is None
 
