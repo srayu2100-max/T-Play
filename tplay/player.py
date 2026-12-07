@@ -18,16 +18,52 @@ except Exception as error:  # the multimedia part of Qt is missing
 
 
 class Player:
-    """Create it after the QApplication exists."""
+    """Create it after the QApplication exists.
+
+    Two decks: while one song fades out the next fades in on the other (crossfade). A third, small player
+    plays announcements while the music is turned down ("ducking")."""
+
+    FADE_STEP_MS = 50
 
     def __init__(self):
         self.available = QtMultimedia is not None
         self.error = _IMPORT_ERROR
+        self._volume = 70           # the volume slider, 0-100
+        self._gain = 1.0            # loudness levelling for the current song (1.0 = as it is)
+        self._duck = 1.0            # lowered during an announcement
+        self._device = None
         if not self.available:
             return
-        self._player = QtMultimedia.QMediaPlayer()
-        self._output = QtMultimedia.QAudioOutput()
-        self._player.setAudioOutput(self._output)
+        self._decks = [self._new_deck(), self._new_deck()]
+        self._player, self._output = self._decks[0]
+        self._old = None            # (player, output, level, step) of the deck fading out
+        self._level = 1.0           # fade-in level of the current deck
+        self._step = 0.0
+        self._fade_timer = QtCore.QTimer()
+        self._fade_timer.setInterval(self.FADE_STEP_MS)
+        self._fade_timer.timeout.connect(self._fade)
+        self._announcer = self._new_deck()
+        self._duck_target = 1.0
+        self._announce_timer = QtCore.QTimer()
+        self._announce_timer.setInterval(self.FADE_STEP_MS)
+        self._announce_timer.timeout.connect(self._announce_tick)
+        self._announcing = False
+
+    def _new_deck(self):
+        player = QtMultimedia.QMediaPlayer()
+        output = QtMultimedia.QAudioOutput()
+        player.setAudioOutput(output)
+        return player, output
+
+    def _apply(self):
+        if not self.available:
+            return
+        base = self._volume / 100 * self._duck
+        self._output.setVolume(max(0.0, min(1.0, base * self._gain * self._level)))
+        if self._old:
+            player, output, level, _step, gain = self._old
+            output.setVolume(max(0.0, min(1.0, base * gain * level)))
+        self._announcer[1].setVolume(max(0.0, min(1.0, self._volume / 100)))
 
     @staticmethod
     def outputs():
@@ -41,25 +77,115 @@ class Player:
         """Play through this output ("" = the system default). False if it is not connected."""
         if not self.available:
             return False
+        device = None
         if not device_id:
-            self._output.setDevice(QtMultimedia.QMediaDevices.defaultAudioOutput())
-            return True
-        for device in QtMultimedia.QMediaDevices.audioOutputs():
-            if bytes(device.id()).hex() == device_id:
-                self._output.setDevice(device)
-                return True
-        return False
+            device = QtMultimedia.QMediaDevices.defaultAudioOutput()
+        else:
+            for candidate in QtMultimedia.QMediaDevices.audioOutputs():
+                if bytes(candidate.id()).hex() == device_id:
+                    device = candidate
+        if device is None:
+            return False
+        self._device = device
+        for _player, output in self._decks + [self._announcer]:
+            output.setDevice(device)
+        return True
 
-    def play(self, source):
+    @staticmethod
+    def _url(source):
+        return QtCore.QUrl(engine_url(source)) if "://" in source else QtCore.QUrl.fromLocalFile(source)
+
+    def play(self, source, fade_ms=0, gain=1.0):
+        """Play source. With fade_ms, the song playing now fades out while this one fades in."""
         if not self.available:
             return False
-        url = QtCore.QUrl(engine_url(source)) if "://" in source else QtCore.QUrl.fromLocalFile(source)
+        if fade_ms > 0 and self.is_playing():
+            self._finish_old()
+            other = self._decks[1] if self._player is self._decks[0][0] else self._decks[0]
+            steps = max(1, fade_ms // self.FADE_STEP_MS)
+            self._old = (self._player, self._output, self._level, 1.0 / steps, self._gain)
+            self._player, self._output = other
+            self._level, self._step = 0.0, 1.0 / steps
+            self._fade_timer.start()
+        else:
+            self._finish_old()
+            self._fade_timer.stop()
+            self._level, self._step = 1.0, 0.0
+        self._gain = max(0.05, min(1.0, float(gain)))
+        self._apply()
         # Clear first: Qt ignores setSource() with the link it already has, so without this a
         # reconnect to the same stream after it failed or ended would never really reconnect.
         self._player.setSource(QtCore.QUrl())
-        self._player.setSource(url)
+        self._player.setSource(self._url(source))
         self._player.play()
         return True
+
+    def _fade(self):
+        done = True
+        if self._level < 1.0:
+            self._level = min(1.0, self._level + self._step)
+            done = False
+        if self._old:
+            player, output, level, step, gain = self._old
+            level = max(0.0, level - step)
+            self._old = (player, output, level, step, gain)
+            if level <= 0.0:
+                self._finish_old()
+            else:
+                done = False
+        self._apply()
+        if done:
+            self._fade_timer.stop()
+
+    def _finish_old(self):
+        if self._old:
+            player = self._old[0]
+            player.stop()
+            player.setSource(QtCore.QUrl())
+            self._old = None
+
+    def fading(self):
+        return bool(self.available and (self._old is not None or self._level < 1.0))
+
+    def set_gain(self, gain):
+        """Loudness levelling for the song playing now (1.0 = unchanged, less = quieter)."""
+        self._gain = max(0.05, min(1.0, float(gain)))
+        self._apply()
+
+    # ---- announcements ------------------------------------------------------
+
+    def announce(self, source, duck_percent=20):
+        """Play an announcement over the music: the music goes down to duck_percent, then back up."""
+        if not self.available:
+            return False
+        self._announcing = True
+        self._duck_target = max(0.0, min(1.0, duck_percent / 100))
+        player = self._announcer[0]
+        player.setSource(QtCore.QUrl())
+        player.setSource(self._url(source))
+        self._announce_timer.start()
+        QtCore.QTimer.singleShot(700, player.play)        # after the music has gone down
+        return True
+
+    def announcing(self):
+        return self._announcing
+
+    def _announce_tick(self):
+        player = self._announcer[0]
+        status = player.mediaStatus()
+        finished = status in (QtMultimedia.QMediaPlayer.MediaStatus.EndOfMedia,
+                              QtMultimedia.QMediaPlayer.MediaStatus.InvalidMedia) or \
+            player.error() != QtMultimedia.QMediaPlayer.Error.NoError
+        target = 1.0 if finished else self._duck_target
+        step = 0.08
+        if abs(self._duck - target) <= step:
+            self._duck = target
+        else:
+            self._duck += step if target > self._duck else -step
+        self._apply()
+        if finished and self._duck >= 1.0:
+            self._announcing = False
+            self._announce_timer.stop()
 
     def resume(self):
         if self.available:
@@ -67,10 +193,12 @@ class Player:
 
     def pause(self):
         if self.available:
+            self._finish_old()
             self._player.pause()
 
     def stop(self):
         if self.available:
+            self._finish_old()
             self._player.stop()
 
     def is_playing(self):
@@ -134,8 +262,8 @@ class Player:
         return found
 
     def set_volume(self, percent):
-        if self.available:
-            self._output.setVolume(max(0, min(100, int(percent))) / 100)
+        self._volume = max(0, min(100, int(percent)))
+        self._apply()
 
     def set_rate(self, rate):
         if self.available:

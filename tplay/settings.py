@@ -43,6 +43,25 @@ DEFAULTS = {
     "business_type": "",          # Talio Enterprise Suite business type (see business.py)
     "business_name": "",
     "setup_done": False,          # the business setup was shown (finished or skipped)
+    "level_loudness": True,       # play loud songs quieter so every song sounds about as loud
+    "max_volume": 100,            # volume limit for this zone (staff and remotes cannot go above it)
+    "crossfade_s": 4,             # seconds songs overlap (0 = off); not for live streams
+    "play_log": True,             # write what plays to a monthly CSV file
+    "announce_duck": 20,          # music volume (%) while an announcement plays
+    "telegram_on": False,
+    "telegram_token": "",         # bot token from @BotFather (never exported)
+    "telegram_chat": "",          # chat or group id
+    "line_on": False,
+    "line_token": "",             # LINE Messaging API channel access token (never exported)
+    "line_to": "",                # user, group or room id that gets the messages
+    "daily_report_on": False,     # a daily message with every zone's status
+    "daily_report_time": "09:00",
+    "remote_on": False,           # phone remote: a web page on the local network
+    "staff_pin": "",              # staff: play/pause, next, volume (within the limit)
+    "manager_pin": "",            # manager: everything, including music and the schedule switch
+    "noise_on": False,            # follow the room's noise with a microphone
+    "noise_device": "",
+    "noise_range": 15,            # at most this many volume points up or down
 }
 
 
@@ -62,7 +81,8 @@ def config_dir():
 # What makes up a zone's schedule: planned from another computer and copied between zones.
 PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode")
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
-NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password")
+NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
+                "telegram_token", "line_token", "noise_device")
 
 
 def accepts(key, value):

@@ -21,10 +21,21 @@ class FakePlayer:
         self.played = []
         self.state = "playing"
 
-    def play(self, source):
+    def play(self, source, fade_ms=0, gain=1.0):
         self.played.append(source)
+        self.fades = getattr(self, "fades", []) + [fade_ms]
+        self.gains = getattr(self, "gains", []) + [gain]
         self.state = "playing"
         return True
+
+    def set_gain(self, gain): self.gains = getattr(self, "gains", []) + [gain]
+    def fading(self): return False
+
+    def announce(self, source, duck_percent=20):
+        self.announced = getattr(self, "announced", []) + [(source, duck_percent)]
+        return True
+
+    def announcing(self): return False
 
     def is_playing(self): return self.state == "playing"
     def ended(self): return self.state == "ended"
@@ -41,7 +52,7 @@ class FakePlayer:
     def set_output(self, device_id): self.output = device_id; return device_id in ("", "usb1")
     def error_text(self): return "Could not connect" if self.state == "failed" else ""
     tags = {}
-    def set_volume(self, percent): pass
+    def set_volume(self, percent): self.volume = percent
     def set_rate(self, rate): pass
 
 

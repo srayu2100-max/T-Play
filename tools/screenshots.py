@@ -23,7 +23,11 @@ class SamplePlayer:
     """Stands in for the audio engine so the pictures show a song playing at 1:01 of 4:04."""
     available, error, tags = True, "", {}
 
-    def play(self, source): return True
+    def play(self, source, fade_ms=0, gain=1.0): return True
+    def set_gain(self, gain): pass
+    def fading(self): return False
+    def announce(self, source, duck_percent=20): return True
+    def announcing(self): return False
     def is_playing(self): return True
     def ended(self): return False
     def failed(self): return False

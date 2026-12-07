@@ -184,7 +184,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(1280, 860)
         self.setMinimumSize(960, 600)   # fits a 1024 x 768 screen
         self.setStyleSheet(style_sheet())
+        self.noise_offset = 0          # volume points added or taken away for the room's noise
+        self.fade_started_for = None   # the play a crossfade already began from
+        self.plays = 0
+        from .loudness import Analyzer
+        self.loudness = Analyzer(settings.directory, self)
+        self.loudness.measured.connect(self.on_loudness)
         self._build()
+        self.apply_limits()
         self.player.set_volume(settings["volume"])
         self.apply_output()
         self._build_tray()
@@ -1100,10 +1107,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """A radio-style stream: a link with no file to download."""
         return is_url(track.source) and not is_downloadable(track)
 
-    def play_index(self, index):
+    def play_index(self, index, fade=False, reason="by hand"):
         if not self.queue:
             return
         self.retry_timer.stop()
+        was_live = self.active and bool(self.queue) and 0 <= self.current < len(self.queue) and \
+            self.is_live(self.queue[self.current])
         self.current = index % len(self.queue)
         if self.queue[self.current].source != self.info_source:
             self.now_song = ""
@@ -1114,7 +1123,14 @@ class MainWindow(QtWidgets.QMainWindow):
             source = self.cache.path_for(source)
         self.played_source = source
         self.set_artwork(None)
-        self.active = self.player.play(source)
+        crossfade = self.settings["crossfade_s"]
+        fade_ms = crossfade * 1000 if (fade and crossfade and not was_live and not self.is_live(track)
+                                       and self.active and self.player.is_playing()) else 0
+        self.plays += 1                 # each start counts, so a crossfade begins once per song
+        self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
+        if self.active:
+            self.log_play(track, reason)
+        self.measure_ahead()
         self.player.set_rate(self.speed_rate)
         for bar in (self.seek, self.np_seek):
             bar.setSeekable(not self.is_live(track))
@@ -1124,6 +1140,64 @@ class MainWindow(QtWidgets.QMainWindow):
         self.save_queue()
         self.refresh()
         self.request_stream_info()
+
+    # ---- sound: loudness, limit, crossfade, play log -------------------------
+
+    def gain_for(self, source):
+        from .loudness import gain_for
+        if not self.settings["level_loudness"] or "://" in source:
+            return 1.0
+        return gain_for(self.loudness.level(source))
+
+    def on_loudness(self, path, _level):
+        if self.active and self.played_source == path and hasattr(self.player, "set_gain"):
+            self.player.set_gain(self.gain_for(path))
+
+    def measure_ahead(self):
+        """Measure the loudness of the song playing and the next few, in the background."""
+        if not self.settings["level_loudness"] or not self.queue:
+            return
+        paths = [self.played_source]
+        for step in range(1, 4):
+            track = self.queue[(self.current + step) % len(self.queue)]
+            source = track.source
+            if is_downloadable(track) and self.cache.has(source):
+                source = self.cache.path_for(source)
+            paths.append(source)
+        self.loudness.want(paths)
+
+    def maybe_crossfade(self, live):
+        """Start the next song a few seconds before this one ends, so they overlap."""
+        crossfade = self.settings["crossfade_s"]
+        length, played = self.player.length_ms(), self.player.time_ms()
+        if live or not crossfade or not length or length < 3 * crossfade * 1000:
+            return
+        if length - played <= crossfade * 1000 and self.fade_started_for != self.plays:
+            index = self.next_index(True)
+            if index is None or self.is_live(self.queue[index]):
+                return
+            self.fade_started_for = self.plays
+            self.next_track(auto=True, fade=True)
+
+    def apply_limits(self):
+        """The zone's volume limit applies to the sliders, the widget and remotes."""
+        limit = self.settings["max_volume"]
+        for slider in (getattr(self, "volume", None), getattr(self, "np_volume", None)):
+            if slider is not None:
+                slider.setMaximum(limit)
+        if self.settings["volume"] > limit:
+            self.settings["volume"] = limit
+        if hasattr(self, "volume"):
+            self.set_volume(min(self.volume.value(), limit))
+
+    def log_play(self, track, reason):
+        if not self.settings["play_log"]:
+            return
+        from . import playlog
+        live = self.is_live(track)
+        playlog.add(self.settings.directory, self.zone or "Main", track.title or title_from(track.source),
+                    track.artist, track.album, "stream" if live else ("link" if "://" in track.source else "file"),
+                    track.source, reason)
 
     def request_stream_info(self):
         """Look up a live stream's station name and current song in the background."""
@@ -1211,14 +1285,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return self.current + 1
         return 0 if (self.settings["repeat"] or not auto) else None
 
-    def next_track(self, auto=False):
+    def next_track(self, auto=False, fade=None):
         index = self.next_index(auto)
         if index is None:
             self.player.stop()
             self.active = False
             self.set_playing_ui(False)
         else:
-            self.play_index(index)
+            self.play_index(index, fade=(not auto) if fade is None else fade,
+                            reason="next song" if auto else "by hand")
 
     def previous_track(self):
         if self.queue:
@@ -1243,7 +1318,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_playing_ui(True)
 
     def set_volume(self, value):
-        self.player.set_volume(value)
+        value = min(int(value), self.settings["max_volume"])
+        self.player.set_volume(max(0, min(self.settings["max_volume"], value + self.noise_offset)))
         self.settings["volume"] = value
         for slider in (self.volume, self.np_volume):
             if slider.value() != value:
@@ -1293,6 +1369,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self.player.time_ms() > 10000:
                     self.retry_delay = 3
                 self.apply_meta()
+                self.maybe_crossfade(live)
             self.update_buffer_line()
             if not self.seeking:
                 for bar in (self.seek, self.np_seek):
@@ -1339,6 +1416,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if getattr(dialog, "imported", False):
                 self.apply_import()
             self.apply_output()
+            self.apply_limits()
+            if self.active and self.played_source:
+                self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
             self.zones_page.update_watch()
             self.zones_page.refresh()
@@ -1478,7 +1558,7 @@ class MainWindow(QtWidgets.QMainWindow):
         elif self.volume_before_closed is not None:
             self.volume.setValue(self.volume_before_closed)
         self.volume_before_closed = None
-        self.play_index(0)
+        self.play_index(0, fade=True, reason="schedule: %s" % item["name"])
         self.statusBar().showMessage("Schedule: playing %s until %s." % (item["name"], sc.end_text(item["end"])),
                                      15000)
 
@@ -1991,6 +2071,24 @@ class SettingsDialog(QtWidgets.QDialog):
         self.repeat.setChecked(settings["repeat"])
         self.shuffle = QtWidgets.QCheckBox()
         self.shuffle.setChecked(settings["shuffle"])
+        self.level = QtWidgets.QCheckBox()
+        self.level.setChecked(settings["level_loudness"])
+        self.max_volume = QtWidgets.QSpinBox()
+        self.max_volume.setRange(10, 100)
+        self.max_volume.setSuffix(" %")
+        self.max_volume.setValue(settings["max_volume"])
+        self.max_volume.setFixedWidth(90)
+        self.crossfade = QtWidgets.QSpinBox()
+        self.crossfade.setRange(0, 12)
+        self.crossfade.setSuffix(" s")
+        self.crossfade.setSpecialValueText("Off")
+        self.crossfade.setValue(settings["crossfade_s"])
+        self.crossfade.setFixedWidth(90)
+        self.log_on = QtWidgets.QCheckBox()
+        self.log_on.setChecked(settings["play_log"])
+        open_log = text_button("Open play log")
+        open_log.setToolTip("The folder with one CSV file per month (opens in Excel or Google Sheets)")
+        open_log.clicked.connect(self.open_play_log)
         self.auto_update = QtWidgets.QCheckBox()
         self.auto_update.setChecked(settings["auto_update"])
         self.zone = settings["zone_name"]
@@ -2106,6 +2204,16 @@ class SettingsDialog(QtWidgets.QDialog):
                        row("Fallback folder when a link fails", self.fallback, browse),
                        spacing=0)
         playback = vbox(label("PLAYBACK", "section"),
+                        row("Even out loudness", self.level,
+                            note="Loud songs play quieter, so every song sounds about as loud. Songs are measured "
+                                 "once, in the background."),
+                        row("Volume limit for this %s" % ("zone" if self.zone else "window"), self.max_volume,
+                            note="Nobody can turn it up further: not the slider, the widget, phones or remotes."),
+                        row("Crossfade between songs", self.crossfade,
+                            note="The next song starts while this one fades out. Not for live streams."),
+                        row("Keep a play log", self.log_on, open_log,
+                            note="What played, where and when: one file per month, for checks and music "
+                                 "licence reports."),
                         row("Repeat the queue all day", self.repeat),
                         row("Shuffle", self.shuffle),
                         spacing=0)
@@ -2174,6 +2282,12 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def open_play_log(self):
+        from . import playlog
+        folder = playlog.folder(self.settings.directory)
+        os.makedirs(folder, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(folder))
 
     def show_business(self):
         from . import business
@@ -2332,6 +2446,10 @@ class SettingsDialog(QtWidgets.QDialog):
         s["fallback_folder"] = self.fallback.text().strip()
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()
+        s["level_loudness"] = self.level.isChecked()
+        s["max_volume"] = self.max_volume.value()
+        s["crossfade_s"] = self.crossfade.value()
+        s["play_log"] = self.log_on.isChecked()
         s["auto_update"] = self.auto_update.isChecked()
         key = self.network_key.text().strip()
         if self.control_on.isChecked() and not key:
