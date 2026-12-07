@@ -29,6 +29,27 @@ class Player:
         self._output = QtMultimedia.QAudioOutput()
         self._player.setAudioOutput(self._output)
 
+    @staticmethod
+    def outputs():
+        """Sound outputs on this computer: [(id, name, is_default)]."""
+        if QtMultimedia is None:
+            return []
+        return [(bytes(d.id()).hex(), d.description(), d.isDefault())
+                for d in QtMultimedia.QMediaDevices.audioOutputs()]
+
+    def set_output(self, device_id):
+        """Play through this output ("" = the system default). False if it is not connected."""
+        if not self.available:
+            return False
+        if not device_id:
+            self._output.setDevice(QtMultimedia.QMediaDevices.defaultAudioOutput())
+            return True
+        for device in QtMultimedia.QMediaDevices.audioOutputs():
+            if bytes(device.id()).hex() == device_id:
+                self._output.setDevice(device)
+                return True
+        return False
+
     def play(self, source):
         if not self.available:
             return False

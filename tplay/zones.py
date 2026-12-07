@@ -1,0 +1,142 @@
+"""Several zones on one computer: each zone is its own T-Play window with its own settings folder
+(queue, schedule, volume, sound output), started with  --zone NAME.
+
+Zone folders live in <settings folder>/zones/<name>. The main window (no zone) uses the settings
+folder itself. Copies of T-Play talk to each other through a local socket named after their folder
+("show" brings a window forward, "quit" closes it), which is also how only one copy per zone runs.
+"""
+
+import getpass
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+from .settings import config_dir
+
+RESTART_FILE = "restart-after-update.json"
+UPDATE_LOCK = "update.lock"
+
+
+def safe_name(name):
+    """A zone name usable as a folder name: letters, digits, spaces, '-' and '_' (other characters become '-')."""
+    name = re.sub(r"[^\w \-]", "-", str(name), flags=re.UNICODE).strip(" -")
+    return re.sub(r"\s+", " ", name)[:40]
+
+
+def base_dir():
+    """The main settings folder, even when called from a zone."""
+    return config_dir()
+
+
+def zone_dir(zone, base=None):
+    base = base or base_dir()
+    return os.path.join(base, "zones", safe_name(zone)) if zone else base
+
+
+def list_zones(base=None):
+    """Names of the zones set up on this computer (not counting the main window)."""
+    folder = os.path.join(base or base_dir(), "zones")
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError:
+        return []
+    return [n for n in names if os.path.isfile(os.path.join(folder, n, "settings.json"))]
+
+
+def instance_name(folder):
+    """One local-socket name per user and settings folder."""
+    key = "%s|%s" % (getpass.getuser(), os.path.abspath(folder))
+    return "t-play-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def launch_command(zone="", extra=()):
+    if getattr(sys, "frozen", False):
+        command = [sys.executable]
+    else:
+        command = [sys.executable, "-m", "tplay"]
+    if zone:
+        command += ["--zone", zone]
+    return command + list(extra)
+
+
+def launch(zone="", extra=(), popen=subprocess.Popen):
+    """Start (or, if it is already running, bring forward) the T-Play window for a zone."""
+    return popen(launch_command(zone, extra), close_fds=True, stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def send(folder, message, timeout_ms=800):
+    """Send "show" or "quit" to the T-Play running on a settings folder. True if one was running."""
+    from PySide6 import QtNetwork
+    socket = QtNetwork.QLocalSocket()
+    socket.connectToServer(instance_name(folder))
+    if not socket.waitForConnected(timeout_ms):
+        return False
+    socket.write(message.encode("utf-8"))
+    socket.waitForBytesWritten(timeout_ms)
+    socket.disconnectFromServer()
+    return True
+
+
+def running_zones(base=None):
+    """Zones (and "" for the main window) whose T-Play is running now."""
+    base = base or base_dir()
+    return [z for z in [""] + list_zones(base) if send(zone_dir(z, base), "ping")]
+
+
+# ---- updating while several zones run ---------------------------------------------
+
+def claim_update(base=None, stale_seconds=1800):
+    """Only one copy installs an update. Returns True for the copy that should."""
+    path = os.path.join(base or base_dir(), UPDATE_LOCK)
+    try:
+        if time.time() - os.path.getmtime(path) > stale_seconds:
+            os.remove(path)
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    except OSError:
+        return False
+
+
+def prepare_update(this_zone, base=None, sender=None):
+    """Close the other running zones and remember them, so they start again after the update."""
+    base = base or base_dir()
+    sender = sender or send
+    others = [z for z in [""] + list_zones(base) if z != this_zone and sender(zone_dir(z, base), "ping")]
+    for zone in others:
+        sender(zone_dir(zone, base), "quit")
+    with open(os.path.join(base, RESTART_FILE), "w", encoding="utf-8") as f:
+        json.dump({"zones": [this_zone] + others}, f)
+    return others
+
+
+def resume_after_update(base=None, launcher=None):
+    """Called by the copy the updater restarts (the main window). Starts every zone that was running
+    before the update. Returns (zones started, whether the main window was one of them)."""
+    base = base or base_dir()
+    launcher = launcher or launch
+    path = os.path.join(base, RESTART_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            zones = [z for z in json.load(f).get("zones", []) if isinstance(z, str)]
+    except (OSError, ValueError):
+        return [], True
+    for name in (path, os.path.join(base, UPDATE_LOCK)):
+        try:
+            os.remove(name)
+        except OSError:
+            pass
+    started = [z for z in zones if z]
+    for zone in started:
+        launcher(zone, ["--autoplay"])
+    return started, "" in zones

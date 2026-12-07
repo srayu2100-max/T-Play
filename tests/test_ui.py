@@ -38,6 +38,7 @@ class FakePlayer:
     def length_ms(self): return 244000
     def meta(self): return dict(self.tags)
     def buffer_percent(self): return 100
+    def set_output(self, device_id): self.output = device_id; return device_id in ("", "usb1")
     def error_text(self): return "Could not connect" if self.state == "failed" else ""
     tags = {}
     def set_volume(self, percent): pass
@@ -57,6 +58,7 @@ def window(app, tmp_path):
     settings["autoplay_on_start"] = False
     settings["queue"] = [{"source": str(tmp_path / n)} for n in ("a.mp3", "b.mp3", "c.mp3")]
     win = MainWindow(settings, FakePlayer())
+    win.first_update_check.stop()
     yield win
     win.timer.stop()
     win.quitting = True
@@ -507,3 +509,68 @@ def test_automatic_update_downloads_installs_and_restarts(window, monkeypatch, t
             break
     assert calls == [(str(tmp_path / "T-Play-Linux.tar.gz"), True), "quit"]
     assert Settings(window.settings.directory)["queue"][0]["title"] == "a"   # queue saved for the restart
+
+
+def test_sound_output_falls_back_when_unplugged(window):
+    window.settings["audio_output"] = "usb9"
+    window.settings["audio_output_name"] = "USB Audio (Spa)"
+    window.apply_output()
+    assert window.player.output == ""                       # back to the default output
+    assert "USB Audio (Spa)" in window.statusBar().currentMessage()
+    window.settings["audio_output"] = "usb1"
+    window.apply_output()
+    assert window.player.output == "usb1"
+
+
+def test_settings_choose_output_and_list_zones(window, monkeypatch):
+    from tplay import zones
+    from tplay.player import Player
+    from tplay.ui import SettingsDialog
+    monkeypatch.setattr(Player, "outputs", staticmethod(lambda: [("usb1", "USB Audio (Lobby)", False),
+                                                                  ("spk", "Speakers", True)]))
+    monkeypatch.setattr(zones, "list_zones", lambda base=None: ["Lobby", "Spa"])
+    launched = []
+    monkeypatch.setattr(zones, "launch", lambda zone="", extra=(): launched.append(zone))
+    dialog = SettingsDialog(window.settings, window)
+    assert [dialog.output.itemText(i) for i in range(dialog.output.count())] == [
+        "Computer's default output", "USB Audio (Lobby)", "Speakers (default)"]
+    dialog.output.setCurrentIndex(1)
+    open_buttons = [b for b in dialog.findChildren(QtWidgets.QPushButton) if b.text() == "Open"]
+    assert len(open_buttons) == 2                             # Lobby and Spa
+    open_buttons[1].click()
+    assert launched == ["Spa"]
+    dialog.accept()
+    assert window.settings["audio_output"] == "usb1" and window.settings["audio_output_name"] == "USB Audio (Lobby)"
+
+
+def test_zone_window_shows_its_name(app, tmp_path):
+    settings = Settings(str(tmp_path / "zones" / "Spa"))
+    settings["zone_name"] = "Spa"
+    win = MainWindow(settings, FakePlayer())
+    try:
+        assert win.windowTitle() == "T-Play — Spa"
+    finally:
+        win.timer.stop()
+        win.quitting = True
+        win.close()
+
+
+def test_running_copies_answer_show_and_quit_messages(app, tmp_path):
+    from tplay import zones
+    from tplay.__main__ import single_instance
+    server = single_instance(str(tmp_path))
+    received = []
+
+    def on_connection():
+        socket = server.nextPendingConnection()
+        socket.readyRead.connect(lambda: received.append(bytes(socket.readAll()).decode()))
+    server.newConnection.connect(on_connection)
+    assert zones.send(str(tmp_path), "quit")
+    for _ in range(100):
+        app.processEvents()
+        if received:
+            break
+    assert received == ["quit"]
+    assert not zones.send(str(tmp_path / "nobody"), "show")
+    server.close()
+

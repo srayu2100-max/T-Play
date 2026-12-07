@@ -17,6 +17,9 @@ DEFAULTS = {
     "queue": [],
     "playlists": {},              # name -> list of saved tracks
     "auto_update": True,          # install new releases automatically
+    "zone_name": "",              # set for a zone window (started with --zone)
+    "audio_output": "",           # sound output device id; "" = the system's default
+    "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,
 }
 

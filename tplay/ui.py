@@ -15,7 +15,7 @@ from dataclasses import asdict
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, __version__, autostart, icy, updater
+from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, __version__, autostart, icy, updater, zones
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
@@ -161,7 +161,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.info_timer.timeout.connect(self.request_stream_info)
         self.info_timer.start(30000)
 
-        self.setWindowTitle(APP_NAME)
+        self.zone = settings["zone_name"]
+        self.setWindowTitle("%s — %s" % (APP_NAME, self.zone) if self.zone else APP_NAME)
         self.setWindowIcon(app_icon())
         self.setFont(app_font())
         self.resize(1280, 860)
@@ -169,6 +170,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setStyleSheet(style_sheet())
         self._build()
         self.player.set_volume(settings["volume"])
+        self.apply_output()
         self._build_tray()
         self.refresh()
 
@@ -179,7 +181,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_timer = QtCore.QTimer(self)
         self.update_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
         self.update_timer.start(updater.CHECK_EVERY_HOURS * 3600 * 1000)
-        QtCore.QTimer.singleShot(20000, lambda: self.check_for_updates(manual=False))
+        self.first_update_check = QtCore.QTimer(self)   # belongs to the window, so it stops with it
+        self.first_update_check.setSingleShot(True)
+        self.first_update_check.timeout.connect(lambda: self.check_for_updates(manual=False))
+        self.first_update_check.start(20000)
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
 
@@ -224,7 +229,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page(self.PAGE_SONGS)
 
     def _header(self):
-        name = label("T-Play", "appname")
+        name = label("T-Play · %s" % self.zone if self.zone else "T-Play", "appname")
         self.search_edit = QtWidgets.QLineEdit()
         self.search_edit.setPlaceholderText("Search library")
         self.search_edit.setAccessibleName("Search library")
@@ -319,11 +324,20 @@ class MainWindow(QtWidgets.QMainWindow):
         clear = text_button("Clear")
         clear.setToolTip("Remove every song from the queue")
         clear.clicked.connect(self.clear_queue)
-        top = hbox(self.art_small, titles, None, self.offline_check, play_all, shuffle, self.remove_button, clear,
-                   spacing=12)
-        top.setAlignment(self.art_small, Qt.AlignBottom)
-        for widget in (self.offline_check, play_all, shuffle, self.remove_button, clear):
-            top.setAlignment(widget, Qt.AlignBottom)
+        # The buttons sit beside the title in a wide window and drop under it in a narrow one.
+        self.top_actions = QtWidgets.QWidget()
+        self.top_actions.setObjectName("transparent")
+        self.top_actions.setLayout(hbox(self.offline_check, play_all, shuffle, self.remove_button, clear, spacing=12))
+        self.top_titles = QtWidgets.QWidget()
+        self.top_titles.setObjectName("transparent")
+        self.top_titles.setLayout(titles)
+        self.top_grid = QtWidgets.QGridLayout()
+        self.top_grid.setHorizontalSpacing(16)
+        self.top_grid.setVerticalSpacing(12)
+        self.top_grid.setContentsMargins(0, 0, 0, 0)
+        self.top_narrow = None
+        self.arrange_top(False)
+        top = self.top_grid
 
         self.url_edit = QtWidgets.QLineEdit()
         self.url_edit.setPlaceholderText("https://… (.m3u, .pls, .mp3 or stream link)")
@@ -545,7 +559,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QtWidgets.QSystemTrayIcon(app_icon(), self)
-        self.tray.setToolTip(APP_NAME)
+        self.tray.setToolTip(self.windowTitle())
         menu = QtWidgets.QMenu()
         menu.addAction("Play / Pause", self.toggle_play)
         menu.addAction("Next", lambda: self.next_track(auto=False))
@@ -573,6 +587,25 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QApplication.quit()
 
     # ---- navigation -------------------------------------------------------
+
+    def arrange_top(self, narrow):
+        """Songs header: buttons beside the title (wide window) or on their own line under it (narrow)."""
+        if narrow == self.top_narrow:
+            return
+        self.top_narrow = narrow
+        for widget in (self.art_small, self.top_titles, self.top_actions):
+            self.top_grid.removeWidget(widget)
+        self.top_grid.addWidget(self.art_small, 0, 0, 2 if narrow else 1, 1, Qt.AlignBottom)
+        self.top_grid.addWidget(self.top_titles, 0, 1, Qt.AlignBottom)
+        if narrow:
+            self.top_grid.addWidget(self.top_actions, 1, 1, 1, 2, Qt.AlignLeft | Qt.AlignBottom)
+        else:
+            self.top_grid.addWidget(self.top_actions, 0, 2, Qt.AlignRight | Qt.AlignBottom)
+        self.top_grid.setColumnStretch(1, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange_top(self.pages.width() < 1000)
 
     def show_page(self, index):
         self.show_library()
@@ -823,13 +856,17 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if row not in self.selected_rows():
             self.table.selectRow(row)
+        self.build_table_menu().exec(self.table.viewport().mapToGlobal(point))
+
+    def build_table_menu(self):
+        """The right-click menu for the selected rows: Play, Remove from queue."""
         rows = self.selected_rows()
         menu = QtWidgets.QMenu(self)
         if len(rows) == 1:
             menu.addAction("Play", lambda: self.play_index(rows[0]))
         menu.addAction("Remove from queue" if len(rows) == 1 else "Remove %d from queue" % len(rows),
                        self.remove_selected)
-        menu.exec(self.table.viewport().mapToGlobal(point))
+        return menu
 
     def remove_selected(self):
         self.remove_tracks(self.selected_rows())
@@ -939,7 +976,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def set_startup(self, on):
         try:
-            (autostart.enable if on else autostart.disable)()
+            (autostart.enable if on else autostart.disable)(zone=self.zone)
         except Exception as error:
             QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not change the login setting: %s" % error)
             self.startup_check.blockSignals(True)
@@ -954,6 +991,17 @@ class MainWindow(QtWidgets.QMainWindow):
     def update_startup_note(self):
         self.startup_note.setText("On: T-Play opens at login and resumes the last queue."
                                   if self.startup_check.isChecked() else "Off: T-Play stays closed after a restart.")
+
+    def apply_output(self):
+        """Play through the sound output chosen in Settings (or the system default)."""
+        wanted = self.settings["audio_output"]
+        if wanted and not self.player.set_output(wanted):
+            self.player.set_output("")
+            self.statusBar().showMessage("The sound output “%s” is not connected, so T-Play is using the "
+                                         "computer's default output." % (self.settings["audio_output_name"]
+                                                                         or "chosen"), 15000)
+        elif not wanted:
+            self.player.set_output("")
 
     def set_shuffle(self, on):
         self.settings["shuffle"] = on
@@ -1237,6 +1285,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() == QtWidgets.QDialog.Accepted:
+            self.apply_output()
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
             self.cache.enforce_limit()
             self.failed.clear()
@@ -1320,10 +1369,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_text.setText("Installing T-Play %s. T-Play will restart and keep playing…"
                                  % self.pending_update.version)
         QtWidgets.QApplication.processEvents()
+        if not zones.claim_update():
+            # Another zone on this computer is installing this update; it will restart this window too.
+            self.update_text.setText("Another T-Play zone on this computer is installing T-Play %s."
+                                     % self.pending_update.version)
+            return
         try:
             self.save_queue()
-            updater.install(path, relaunch=True, log_folder=self.settings.directory)
+            zones.prepare_update(self.zone)   # close the other zones; they start again afterwards
+            updater.install(path, relaunch=True, log_folder=zones.base_dir())
         except Exception as error:
+            try:
+                os.remove(os.path.join(zones.base_dir(), zones.UPDATE_LOCK))
+            except OSError:
+                pass
             self.updating = False
             self.update_action.setEnabled(True)
             self.update_text.setText("The update could not be installed: %s" % error)
@@ -1590,13 +1649,34 @@ class SettingsDialog(QtWidgets.QDialog):
         self.shuffle.setChecked(settings["shuffle"])
         self.auto_update = QtWidgets.QCheckBox()
         self.auto_update.setChecked(settings["auto_update"])
+        self.zone = settings["zone_name"]
+
+        from .player import Player
+        self.output = QtWidgets.QComboBox()
+        self.output.setAccessibleName("Sound output")
+        self.output.setMinimumWidth(220)
+        self.output.setMaximumWidth(300)
+        self.output.addItem("Computer's default output", "")
+        for device_id, name, is_default in Player.outputs():
+            self.output.addItem(name + (" (default)" if is_default else ""), device_id)
+        saved = settings["audio_output"]
+        if saved and self.output.findData(saved) < 0:
+            self.output.addItem("%s (not connected)" % (settings["audio_output_name"] or "Saved output"), saved)
+        self.output.setCurrentIndex(max(0, self.output.findData(saved)))
 
         def row(text, *controls, note=""):
-            words = label(text)
+            words = label(text, word_wrap=True)
             if not controls[0].isEnabled():
                 words.setStyleSheet("color: #6e6e73;")
-            parts = [vbox(words, label(note, "muted"), spacing=2)] if note else [words]
-            line = frame("row", hbox(*parts, None, *controls, spacing=8, margins=(0, 4, 0, 4)))
+            hint = label(note, "muted", word_wrap=True) if note else None
+            if hint:
+                hint.setStyleSheet("font-size: 12px;")
+            text_part = QtWidgets.QWidget()
+            text_part.setObjectName("transparent")
+            text_part.setLayout(vbox(words, hint, spacing=2) if hint else vbox(words))
+            text_part.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+            text_part.setMinimumWidth(200)
+            line = frame("row", hbox(text_part, *controls, spacing=12, margins=(0, 6, 0, 6)))
             line.setMinimumHeight(52)
             words.setBuddy(controls[0])
             return line
@@ -1617,6 +1697,21 @@ class SettingsDialog(QtWidgets.QDialog):
                         row("Repeat the queue all day", self.repeat),
                         row("Shuffle", self.shuffle),
                         spacing=0)
+        sound = vbox(label("SOUND OUTPUT", "section"),
+                     row("Play this %s through" % ("zone" if self.zone else "window"), self.output,
+                         note="For separate zones on one computer, give each zone its own output."),
+                     spacing=0)
+        zone_rows = [row("This window", label(self.zone or "Main window", "soft"))]
+        others = ([""] if self.zone else []) + [z for z in zones.list_zones() if z != self.zone]
+        for other in others:
+            open_button = text_button("Open")
+            open_button.clicked.connect(lambda _c=False, z=other: zones.launch(z))
+            zone_rows.append(row(other or "Main window", open_button))
+        add_zone = text_button("Add zone…")
+        add_zone.clicked.connect(self.add_zone)
+        zone_rows.append(row("Each zone is its own T-Play window with its own queue, volume and sound output.",
+                             add_zone))
+        zone_box = vbox(label("ZONES ON THIS COMPUTER", "section"), *zone_rows, spacing=0)
         updates = vbox(label("UPDATES", "section"),
                        row("Update automatically when a new version is released", self.auto_update,
                            note="T-Play restarts for a few seconds and keeps playing."),
@@ -1626,8 +1721,26 @@ class SettingsDialog(QtWidgets.QDialog):
         done = text_button("Done", primary=True)
         done.clicked.connect(self.accept)
         done.setDefault(True)
-        self.setLayout(vbox(body, offline, playback, updates, hbox(None, cancel, done), spacing=20,
-                            margins=(24, 24, 24, 24)))
+        content = QtWidgets.QWidget()
+        content.setLayout(vbox(body, sound, zone_box, offline, playback, updates, spacing=20,
+                               margins=(24, 24, 24, 8)))
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidget(content)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
+        self.setLayout(vbox(scroll, footer, spacing=0))
+        self.resize(720, 780)
+
+    def add_zone(self):
+        name, ok = QtWidgets.QInputDialog.getText(self, "Add zone", "Zone name (for example Lobby, Spa, Pool):")
+        name = zones.safe_name(name)
+        if ok and name:
+            zones.launch(name)
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "The “%s” zone opens in its own T-Play window. In its Settings, choose the sound "
+                                "output wired to that zone, and turn on “Open T-Play when I log in”." % name)
 
     def browse(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Fallback folder")
@@ -1639,7 +1752,7 @@ class SettingsDialog(QtWidgets.QDialog):
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:
             try:
-                (autostart.enable if want_login else autostart.disable)()
+                (autostart.enable if want_login else autostart.disable)(zone=self.zone)
                 s["start_at_login"] = want_login
             except Exception as error:
                 QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not change the login setting: %s" % error)
@@ -1651,6 +1764,9 @@ class SettingsDialog(QtWidgets.QDialog):
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()
         s["auto_update"] = self.auto_update.isChecked()
+        s["audio_output"] = self.output.currentData() or ""
+        s["audio_output_name"] = self.output.currentText().replace(" (default)", "").replace(
+            " (not connected)", "") if s["audio_output"] else ""
         try:
             s.save()
         except OSError as error:

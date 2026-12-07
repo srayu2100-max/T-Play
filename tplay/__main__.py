@@ -54,18 +54,11 @@ def smoke_test(app, source=""):
     return 0 if ok else 1
 
 
-def instance_name(config_dir):
-    """One name per user and settings folder, so only one copy of T-Play runs on it."""
-    import getpass
-    import hashlib
-    key = "%s|%s" % (getpass.getuser(), os.path.abspath(config_dir))
-    return "t-play-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
-
-
 def single_instance(config_dir):
     """Return a server for this copy, or None after asking the copy already running to show itself."""
     from PySide6 import QtNetwork
 
+    from .zones import instance_name
     name = instance_name(config_dir)
     socket = QtNetwork.QLocalSocket()
     socket.connectToServer(name)
@@ -120,6 +113,8 @@ def main(argv=None):
                         help="download and install a newer release if there is one, then exit")
     parser.add_argument("--stream-info", metavar="LINK",
                         help="print a radio stream's station name and song, then exit (1 if none)")
+    parser.add_argument("--zone", default="", metavar="NAME",
+                        help="run the window for one zone, with its own queue, schedule, volume and sound output")
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
@@ -142,20 +137,47 @@ def main(argv=None):
     if args.smoke_test is not None:
         return smoke_test(app, args.smoke_test)
 
+    from . import zones
     from .player import Player
     from .settings import Settings
     from .ui import MainWindow, app_icon
 
-    settings = Settings()
+    zone = zones.safe_name(args.zone)
+    settings = Settings(zones.zone_dir(zone))
     server = single_instance(settings.directory)
     if server is None:
-        return 0  # T-Play is already running; its window has been brought to the front.
+        return 0  # This zone's T-Play is already running; its window has been brought to the front.
+    if zone:
+        settings["zone_name"] = zone
+        settings.save()   # so the zone is listed in Settings > Zones on this computer
+    else:
+        # After an update, start again every zone that was running before it. If only zones were
+        # running (not this main window), the main window's job ends there.
+        started, main_was_running = zones.resume_after_update()
+        if started and not main_was_running:
+            return 0
 
     app.setStyle("Fusion")
     app.setWindowIcon(app_icon())
     player = Player()
     window = MainWindow(settings, player, autoplay=args.autoplay)
-    server.newConnection.connect(lambda: (server.nextPendingConnection(), window.show_window()))
+
+    def on_message():
+        socket = server.nextPendingConnection()
+        if socket is None:
+            return
+
+        def handle():
+            message = bytes(socket.readAll()).decode("utf-8", "replace").strip()
+            if message == "show":
+                window.show_window()
+            elif message == "quit":
+                window.quit()
+        socket.readyRead.connect(handle)
+        if socket.bytesAvailable():
+            handle()
+    server.newConnection.connect(on_message)
+
     if sys.platform == "darwin":
         # Clicking T-Play in the Dock while it plays from the menu bar shows the window again.
         def on_state(state):

@@ -144,6 +144,7 @@ QMenu::item { padding: 6px 18px; border-radius: 6px; }
 QMenu::item:selected { background: %(LINE)s; }
 QLineEdit, QSpinBox, QComboBox { background: %(BAR)s; color: %(TEXT)s; border: 1px solid %(FIELD_LINE)s;
                                  border-radius: 8px; padding: 0 10px; min-height: 42px; }
+QSpinBox { qproperty-buttonSymbols: NoButtons; }
 QComboBox::drop-down { border: 0; width: 24px; }
 QComboBox QAbstractItemView { background: %(BAR)s; border: 1px solid %(LINE)s; selection-background-color: %(LINE)s; }
 QCheckBox { background: transparent; spacing: 10px; min-height: 44px; }
@@ -169,10 +170,24 @@ QDialog { background: %(BG)s; }
            ROW_ON=ROW_ON, ACCENT=ACCENT, CHECK=check_image_path())
 
 
+_FONTS_LOADED = False
+
+
+def load_fonts():
+    """Load the bundled Inter typeface (SIL Open Font License), so T-Play looks the same on every system."""
+    global _FONTS_LOADED
+    if not _FONTS_LOADED:
+        _FONTS_LOADED = True
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "InterVariable.ttf")
+        if os.path.exists(path):
+            QtGui.QFontDatabase.addApplicationFont(path)
+
+
 def app_font():
+    load_fonts()
     font = QtGui.QFont()
-    font.setFamilies(["Inter", "SF Pro Text", ".AppleSystemUIFont", "Segoe UI", "Helvetica Neue", "Ubuntu",
-                      "Cantarell", "Arial"])
+    font.setFamilies(["Inter Variable", "Inter", "SF Pro Text", ".AppleSystemUIFont", "Segoe UI", "Helvetica Neue",
+                      "Ubuntu", "Cantarell", "Arial"])
     font.setPixelSize(14)
     return font
 

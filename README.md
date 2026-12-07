@@ -18,6 +18,8 @@ Created by Max (Aitthiphol Kamolsatian).
 - Keeps playing when its window is closed. It stays in the system tray / menu bar; Quit is in that menu.
 - Reads song title, artist, album and cover art from the files.
 - Has a Now playing screen and a small always-on-top desktop widget.
+- Chooses which speakers or sound card to play through (Settings → Sound output).
+- Runs several zones on one computer: Settings → **Add zone…** opens a separate T-Play window for, say, Lobby or Spa, each with its own queue, volume, sound output and "open when I log in". With one USB sound adapter per zone, one computer can feed several zones. (`--zone NAME` on the command line does the same.) When T-Play updates itself, every zone that was running starts again.
 - Updates itself: shortly after starting and every 6 hours it checks this repository's Releases. When a newer version is published, it downloads the file for its system, checks its SHA-256 fingerprint, installs it and restarts, and the queue keeps playing. Turn this off in Settings → Updates; About → **Check for updates** checks at once. (The Windows portable zip, and running from code, show a download notice instead.)
 
 ## Get the app
@@ -57,6 +59,10 @@ All of T-Play's code is in this repository. Decoding the audio formats uses the 
 T-Play is created by Max (Aitthiphol Kamolsatian). Contact: [srayu2100@gmail.com](mailto:srayu2100@gmail.com)
 
 **Disclaimer:** T-Play is provided “as is”, without warranty of any kind. You are responsible for having the rights and licences to play music in public, including any streams or files you add. T-Play is not affiliated with VLC, Spotify or YouTube.
+
+## Font
+
+T-Play includes the Inter typeface (`tplay/fonts`), © The Inter Project Authors, under the SIL Open Font License 1.1 (see `tplay/fonts/Inter-LICENSE.txt`), so it looks the same on Windows, macOS and Linux.
 
 ## Tests
 
