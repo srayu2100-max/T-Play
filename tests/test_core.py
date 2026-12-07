@@ -1,0 +1,130 @@
+import functools
+import http.server
+import os
+import plistlib
+import threading
+
+import pytest
+
+from tplay import autostart
+from tplay.cache import Cache, Downloader
+from tplay.playlist import Track, is_downloadable, load_source, parse_playlist
+from tplay.settings import Settings
+
+
+def test_m3u_titles_and_relative_links():
+    text = "#EXTM3U\n#EXTINF:210,Lumen Row - Paper Lanterns\nsongs/one.mp3\n\nhttps://x.test/two.flac\n"
+    tracks = parse_playlist(text, "https://host.test/lists/day.m3u")
+    assert [t.source for t in tracks] == ["https://host.test/lists/songs/one.mp3", "https://x.test/two.flac"]
+    assert (tracks[0].artist, tracks[0].title) == ("Lumen Row", "Paper Lanterns")
+    assert tracks[1].title == "two"
+
+
+def test_pls_and_xspf():
+    pls = "[playlist]\nFile2=b.ogg\nTitle2=Second\nFile1=http://r.test/live\nNumberOfEntries=2\n"
+    tracks = parse_playlist(pls, "/music/list.pls")
+    assert tracks[0].source == "http://r.test/live"
+    assert (tracks[1].source, tracks[1].title) == (os.path.normpath("/music/b.ogg"), "Second")
+
+    xspf = ('<playlist xmlns="http://xspf.org/ns/0/"><trackList><track><location>https://h.test/a.mp3</location>'
+            "<title>A</title><creator>Me</creator></track></trackList></playlist>")
+    (track,) = parse_playlist(xspf, "https://h.test/p.xspf")
+    assert (track.source, track.title, track.artist) == ("https://h.test/a.mp3", "A", "Me")
+    with pytest.raises(ValueError):
+        parse_playlist('<!DOCTYPE x [<!ENTITY a "b">]><playlist/>', "p.xspf")
+
+
+def test_hls_manifest_is_one_stream():
+    (track,) = parse_playlist("#EXTM3U\n#EXT-X-VERSION:3\nseg1.ts\n", "https://h.test/live.m3u8")
+    assert track.source == "https://h.test/live.m3u8"
+
+
+def test_load_source_folder_file_and_url(tmp_path):
+    (tmp_path / "b.mp3").write_bytes(b"x")
+    (tmp_path / "a.flac").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_text("x")
+    assert [t.title for t in load_source(str(tmp_path))] == ["a", "b"]
+    assert load_source(str(tmp_path / "b.mp3"))[0].source == str(tmp_path / "b.mp3")
+    fetched = load_source("https://h.test/x.m3u", fetch=lambda url: "one.mp3\n")
+    assert fetched[0].source == "https://h.test/one.mp3"
+    with pytest.raises(ValueError):
+        load_source(str(tmp_path / "missing.mp3"))
+
+
+def test_downloadable_only_for_media_file_links():
+    assert is_downloadable(Track("https://h.test/a.mp3"))
+    assert not is_downloadable(Track("https://radio.test/stream"))
+    assert not is_downloadable(Track("/local/a.mp3"))
+
+
+@pytest.fixture
+def server(tmp_path):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "song.mp3").write_bytes(b"a" * 5000)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(web))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield "http://127.0.0.1:%d" % httpd.server_address[1]
+    httpd.shutdown()
+
+
+def test_cache_download_and_failure(tmp_path, server):
+    cache = Cache(str(tmp_path / "cache"), 10 ** 9)
+    seen = []
+    path = cache.download(server + "/song.mp3", seen.append)
+    assert os.path.getsize(path) == 5000 and cache.has(server + "/song.mp3") and seen[-1] == 100
+    with pytest.raises(Exception):
+        cache.download(server + "/missing.mp3")
+    assert os.listdir(cache.directory) == [os.path.basename(path)]
+
+
+def test_cache_limit_removes_least_recent_first(tmp_path):
+    cache = Cache(str(tmp_path), 250)
+    for age, name in enumerate(["old", "mid", "new"]):
+        path = cache.path_for("http://h.test/%s.mp3" % name)
+        with open(path, "wb") as f:
+            f.write(b"x" * 100)
+        os.utime(path, (1000 + age, 1000 + age))
+    cache.enforce_limit()
+    assert not cache.has("http://h.test/old.mp3")
+    assert cache.has("http://h.test/mid.mp3") and cache.has("http://h.test/new.mp3")
+
+
+def test_downloader_reports_done(tmp_path, server):
+    cache = Cache(str(tmp_path / "cache"), 10 ** 9)
+    done = threading.Event()
+    results = []
+    downloader = Downloader(cache, on_done=lambda url, ok: (results.append(ok), done.set()))
+    assert downloader.request(server + "/song.mp3")
+    assert done.wait(10) and results == [True]
+    assert not downloader.request(server + "/song.mp3")
+
+
+def test_settings_round_trip_and_bad_values(tmp_path):
+    settings = Settings(str(tmp_path))
+    settings["volume"] = 40
+    settings.save()
+    assert Settings(str(tmp_path))["volume"] == 40
+    (tmp_path / "settings.json").write_text('{"volume": "loud", "repeat": false}')
+    again = Settings(str(tmp_path))
+    assert again["volume"] == 70 and again["repeat"] is False
+    with pytest.raises(KeyError):
+        settings["nope"] = 1
+
+
+def test_autostart_mac_and_linux(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    home = str(tmp_path)
+    cmd = ["/opt/t play/tplay", "--autoplay"]
+    autostart.enable("darwin", home, cmd)
+    with open(autostart.mac_plist_path(home), "rb") as f:
+        plist = plistlib.load(f)
+    assert plist["ProgramArguments"] == cmd and plist["RunAtLoad"] is True
+    autostart.enable("linux", home, cmd)
+    with open(autostart.linux_desktop_path(home)) as f:
+        assert 'Exec="/opt/t play/tplay" --autoplay' in f.read()
+    for platform in ("darwin", "linux"):
+        assert autostart.is_enabled(platform, home)
+        autostart.disable(platform, home)
+        assert not autostart.is_enabled(platform, home)

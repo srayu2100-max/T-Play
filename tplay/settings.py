@@ -1,0 +1,71 @@
+"""Settings stored as JSON in the user's config folder."""
+
+import json
+import os
+import sys
+
+DEFAULTS = {
+    "start_at_login": False,      # open T-Play when the user logs in
+    "autoplay_on_start": True,    # start playing as soon as T-Play opens
+    "offline": True,              # save songs to disk for offline play
+    "cache_limit_gb": 5,
+    "download_ahead": 3,          # songs to download before they are needed
+    "live_buffer_seconds": 20,    # network buffer for live streams
+    "fallback_folder": "",        # played when every link in the queue fails
+    "repeat": True,
+    "shuffle": False,
+    "volume": 70,
+    "queue": [],
+    "current": 0,
+}
+
+
+def config_dir():
+    """Folder that holds settings.json and the offline cache."""
+    override = os.environ.get("TPLAY_HOME")
+    if override:
+        return override
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        return os.path.join(os.environ.get("APPDATA", home), "T-Play")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Application Support", "T-Play")
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config")), "t-play")
+
+
+class Settings:
+    def __init__(self, directory=None):
+        self.directory = directory or config_dir()
+        self.path = os.path.join(self.directory, "settings.json")
+        self.data = dict(DEFAULTS)
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        if isinstance(saved, dict):
+            for key in DEFAULTS:
+                if key in saved and isinstance(saved[key], type(DEFAULTS[key])):
+                    self.data[key] = saved[key]
+
+    def save(self):
+        os.makedirs(self.directory, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+        os.replace(tmp, self.path)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __setitem__(self, key, value):
+        if key not in DEFAULTS:
+            raise KeyError(key)
+        self.data[key] = value
+
+    @property
+    def cache_dir(self):
+        return os.path.join(self.directory, "cache")

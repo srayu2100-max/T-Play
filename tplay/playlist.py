@@ -1,0 +1,167 @@
+"""Tracks and playlist loading: files, folders, URLs, M3U/PLS/XSPF playlists."""
+
+import os
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from urllib.parse import unquote, urljoin, urlparse
+
+PLAYLIST_EXT = {".m3u", ".m3u8", ".pls", ".xspf"}
+MEDIA_EXT = {
+    # audio
+    ".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus", ".wma",
+    ".aiff", ".aif", ".ape", ".ac3", ".dts", ".mka", ".alac", ".mid", ".midi",
+    # video (the sound plays)
+    ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".mpg", ".mpeg", ".wmv", ".m4v", ".ts",
+}
+MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
+USER_AGENT = "T-Play/0.1"
+
+
+@dataclass
+class Track:
+    source: str          # file path or URL
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+
+    def __post_init__(self):
+        if not self.title:
+            self.title = title_from(self.source)
+
+
+def is_url(source):
+    return urlparse(source).scheme in ("http", "https", "rtsp", "mms", "rtmp")
+
+
+def ext_of(source):
+    path = urlparse(source).path if is_url(source) else source
+    return os.path.splitext(path)[1].lower()
+
+
+def title_from(source):
+    path = urlparse(source).path if is_url(source) else source
+    name = unquote(os.path.basename(path.rstrip("/\\")))
+    stem = os.path.splitext(name)[0]
+    return stem or source
+
+
+def is_downloadable(track):
+    """True for a link to a media file, which can be saved for offline play.
+    Live streams have no file to save."""
+    scheme = urlparse(track.source).scheme
+    return scheme in ("http", "https") and ext_of(track.source) in MEDIA_EXT
+
+
+def resolve(base, ref):
+    """Turn a playlist entry into a full path or URL."""
+    if is_url(ref) or os.path.isabs(ref):
+        return ref
+    if is_url(base):
+        return urljoin(base, ref)
+    return os.path.normpath(os.path.join(os.path.dirname(base), ref))
+
+
+def parse_m3u(text, base):
+    tracks, title, artist = [], "", ""
+    for raw in text.splitlines():
+        line = raw.strip().lstrip("﻿")
+        if not line:
+            continue
+        if line.upper().startswith("#EXTINF:"):
+            info = line.split(",", 1)[1].strip() if "," in line else ""
+            if " - " in info:
+                artist, title = [p.strip() for p in info.split(" - ", 1)]
+            else:
+                artist, title = "", info
+            continue
+        if line.startswith("#"):
+            continue
+        tracks.append(Track(resolve(base, line), title, artist))
+        title, artist = "", ""
+    return tracks
+
+
+def parse_pls(text, base):
+    files, titles = {}, {}
+    for raw in text.splitlines():
+        if "=" not in raw:
+            continue
+        key, value = [p.strip() for p in raw.split("=", 1)]
+        low = key.lower()
+        if low.startswith("file") and low[4:].isdigit():
+            files[int(low[4:])] = value
+        elif low.startswith("title") and low[5:].isdigit():
+            titles[int(low[5:])] = value
+    return [Track(resolve(base, files[n]), titles.get(n, "")) for n in sorted(files) if files[n]]
+
+
+def parse_xspf(text, base):
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise ValueError("This playlist uses XML features T-Play does not accept.")
+    root = ET.fromstring(text)
+    tracks = []
+    for node in root.iter():
+        if not node.tag.endswith("}track") and node.tag != "track":
+            continue
+        fields = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in node}
+        location = fields.get("location", "")
+        if not location:
+            continue
+        if location.startswith("file://"):
+            location = unquote(urlparse(location).path)
+        tracks.append(Track(resolve(base, location), fields.get("title", ""),
+                            fields.get("creator", ""), fields.get("album", "")))
+    return tracks
+
+
+def parse_playlist(text, base):
+    ext = ext_of(base)
+    if ext == ".pls":
+        return parse_pls(text, base)
+    if ext == ".xspf":
+        return parse_xspf(text, base)
+    if "#EXT-X-" in text:
+        # An HLS stream manifest, not a list of songs: play it as one stream.
+        return [Track(base)]
+    return parse_m3u(text, base)
+
+
+def fetch_text(url):
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ValueError("Playlists can only be loaded from http or https links.")
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        data = response.read(MAX_PLAYLIST_BYTES + 1)
+    if len(data) > MAX_PLAYLIST_BYTES:
+        raise ValueError("This playlist is too large.")
+    return data.decode("utf-8", errors="replace")
+
+
+def scan_folder(folder):
+    found = []
+    for directory, subdirs, names in os.walk(folder):
+        subdirs.sort()
+        for name in sorted(names):
+            if os.path.splitext(name)[1].lower() in MEDIA_EXT:
+                found.append(Track(os.path.join(directory, name)))
+    return found
+
+
+def load_source(source, fetch=fetch_text):
+    """Return the tracks for a file, folder, link or playlist."""
+    source = source.strip()
+    if not source:
+        raise ValueError("Nothing to add.")
+    if is_url(source):
+        if ext_of(source) in PLAYLIST_EXT:
+            return parse_playlist(fetch(source), source)
+        return [Track(source)]
+    if os.path.isdir(source):
+        return scan_folder(source)
+    if os.path.isfile(source):
+        if ext_of(source) in PLAYLIST_EXT:
+            with open(source, encoding="utf-8", errors="replace") as f:
+                return parse_playlist(f.read(MAX_PLAYLIST_BYTES), source)
+        return [Track(source)]
+    raise ValueError("Not a file, folder or link: " + source)

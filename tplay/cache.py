@@ -1,0 +1,125 @@
+"""Offline cache: songs are downloaded fully to disk and played from there."""
+
+import hashlib
+import os
+import queue
+import threading
+import urllib.request
+
+from .playlist import USER_AGENT, ext_of
+
+
+class Cache:
+    def __init__(self, directory, limit_bytes):
+        self.directory = directory
+        self.limit_bytes = limit_bytes
+        os.makedirs(directory, exist_ok=True)
+
+    def path_for(self, url):
+        name = hashlib.sha1(url.encode("utf-8")).hexdigest()
+        return os.path.join(self.directory, name + ext_of(url))
+
+    def has(self, url):
+        return os.path.isfile(self.path_for(url))
+
+    def touch(self, url):
+        """Mark a song as recently played so it is kept longest."""
+        try:
+            os.utime(self.path_for(url))
+        except OSError:
+            pass
+
+    def _files(self):
+        out = []
+        for name in os.listdir(self.directory):
+            path = os.path.join(self.directory, name)
+            if os.path.isfile(path) and not name.endswith(".part"):
+                stat = os.stat(path)
+                out.append((stat.st_mtime, stat.st_size, path))
+        return sorted(out)
+
+    def size(self):
+        return sum(size for _, size, _ in self._files())
+
+    def enforce_limit(self, keep=()):
+        """Delete the least recently played songs until the cache fits."""
+        files = self._files()
+        total = sum(size for _, size, _ in files)
+        keep = set(keep)
+        for _, size, path in files:
+            if total <= self.limit_bytes:
+                break
+            if path in keep:
+                continue
+            try:
+                os.remove(path)
+                total -= size
+            except OSError:
+                pass
+
+    def download(self, url, progress=None, timeout=30):
+        """Download url into the cache and return its local path."""
+        path = self.path_for(url)
+        if os.path.isfile(path):
+            return path
+        part = path + ".part"
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response, open(part, "wb") as out:
+                total = int(response.headers.get("Content-Length") or 0)
+                done = 0
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    done += len(chunk)
+                    if progress and total:
+                        progress(min(100, done * 100 // total))
+                if total and done < total:
+                    raise OSError("Download stopped early.")
+            os.replace(part, path)
+        except BaseException:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            raise
+        self.enforce_limit(keep=[path])
+        return path
+
+
+class Downloader:
+    """Downloads songs one at a time on a background thread."""
+
+    def __init__(self, cache, on_progress=None, on_done=None):
+        self.cache = cache
+        self.on_progress = on_progress
+        self.on_done = on_done
+        self.pending = set()
+        self._lock = threading.Lock()
+        self._queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def request(self, url):
+        with self._lock:
+            if url in self.pending or self.cache.has(url):
+                return False
+            self.pending.add(url)
+        self._queue.put(url)
+        return True
+
+    def _run(self):
+        while True:
+            url = self._queue.get()
+            ok = True
+            try:
+                report = (lambda pct, u=url: self.on_progress(u, pct)) if self.on_progress else None
+                self.cache.download(url, report)
+            except Exception:
+                ok = False
+            with self._lock:
+                self.pending.discard(url)
+            if self.on_done:
+                self.on_done(url, ok)
