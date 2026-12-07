@@ -28,6 +28,13 @@ DEFAULTS = {
     "outlet_name": "",            # e.g. "Main hotel"; zones are grouped by outlet in the zone controller
     "remote_outlets": [],         # zone addresses typed in by hand ("10.8.0.5:47810"), e.g. over a VPN
     "zone_alerts": True,          # warn on the zone controller computer when a zone goes silent or offline
+    "email_on": False,            # also email those warnings
+    "email_to": "",               # who gets them (several: separate with commas)
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 587,
+    "smtp_security": "starttls",  # "starttls" (587), "ssl" (465) or "none"
+    "smtp_user": "",              # the account T-Play sends from
+    "smtp_password": "",          # its app password
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,
@@ -50,7 +57,7 @@ def config_dir():
 # What makes up a zone's schedule: planned from another computer and copied between zones.
 PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode")
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
-NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login")
+NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password")
 
 
 def accepts(key, value):

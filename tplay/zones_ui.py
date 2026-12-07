@@ -47,6 +47,7 @@ def vbox(*items, spacing=8, margins=(0, 0, 0, 0)):
 
 class Signals(QtCore.QObject):
     answered = QtCore.Signal(str, object, str)     # address, status (or None), error
+    mailed = QtCore.Signal(str)                    # "" when an alert email went out, else why it did not
 
 
 class ZoneCard(QtWidgets.QFrame):
@@ -188,6 +189,7 @@ class ZonesPage(QtWidgets.QWidget):
         self.main = main
         self.signals = Signals()
         self.signals.answered.connect(self.on_answer)
+        self.signals.mailed.connect(self.on_mailed)
         self.pool = ThreadPoolExecutor(max_workers=8)     # status questions
         self.lines = {}                                    # address -> one-at-a-time line for its commands
         self.zones = {}         # address -> {"status", "error", "seen", "remote"}
@@ -404,7 +406,9 @@ class ZonesPage(QtWidgets.QWidget):
         now = time.time()
         if not problem:
             if entry.get("alerted"):
-                self.main.statusBar().showMessage("%s is playing again." % self.zone_name(address), 15000)
+                text = "%s is playing again." % self.zone_name(address)
+                self.main.statusBar().showMessage(text, 15000)
+                self.email("T-Play: %s is playing again" % self.zone_name(address), text)
             entry["problem"], entry["since"], entry["alerted"] = "", 0, False
         else:
             if entry.get("problem") != problem:
@@ -417,7 +421,30 @@ class ZonesPage(QtWidgets.QWidget):
                 tray = getattr(self.main, "tray", None)
                 if tray is not None and tray.isVisible():
                     tray.showMessage("T-Play: zone needs attention", text, QtWidgets.QSystemTrayIcon.Warning, 15000)
+                self.email("T-Play: %s needs attention" % self.zone_name(address),
+                           "%s\n\nSince %s. Open the Zone controller in T-Play to see it." % (
+                               text, time.strftime("%H:%M on %d %b %Y", time.localtime(entry["since"]))))
         self.update_alert_box()
+
+    def email(self, subject, body):
+        from . import mailer
+        settings = self.main.settings
+        if not (settings["zone_alerts"] and mailer.ready(settings)):
+            return
+        values = {key: settings[key] for key in ("email_to", "smtp_host", "smtp_port", "smtp_security",
+                                                  "smtp_user", "smtp_password")}
+
+        def work():
+            try:
+                mailer.send(values, subject, body)
+                self.signals.mailed.emit("")
+            except Exception as error:
+                self.signals.mailed.emit(str(error))
+        self.pool.submit(work)
+
+    def on_mailed(self, error):
+        if error:
+            self.main.statusBar().showMessage("Alert email not sent: %s" % error, 60000)
 
     def update_alert_box(self):
         lines = ["%s %s (since %s)." % (self.zone_name(a), e["problem"], time.strftime("%H:%M", time.localtime(e["since"])))

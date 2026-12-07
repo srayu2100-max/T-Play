@@ -1974,6 +1974,31 @@ class SettingsDialog(QtWidgets.QDialog):
         new_key.clicked.connect(self.make_key)
         self.zone_alerts = QtWidgets.QCheckBox()
         self.zone_alerts.setChecked(settings["zone_alerts"])
+        self.email_on = QtWidgets.QCheckBox()
+        self.email_on.setChecked(settings["email_on"])
+        self.email_to = QtWidgets.QLineEdit(settings["email_to"])
+        self.email_to.setPlaceholderText("you@example.com")
+        self.smtp_user = QtWidgets.QLineEdit(settings["smtp_user"])
+        self.smtp_user.setPlaceholderText("alerts.account@gmail.com")
+        self.smtp_password = QtWidgets.QLineEdit(settings["smtp_password"])
+        self.smtp_password.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.smtp_password.setPlaceholderText("App password")
+        self.smtp_host = QtWidgets.QLineEdit(settings["smtp_host"])
+        self.smtp_port = QtWidgets.QSpinBox()
+        self.smtp_port.setRange(1, 65535)
+        self.smtp_port.setValue(settings["smtp_port"])
+        self.smtp_port.setFixedWidth(80)
+        self.smtp_security = QtWidgets.QComboBox()
+        for text, value in (("STARTTLS (port 587)", "starttls"), ("SSL (port 465)", "ssl"),
+                            ("None (inside your network only)", "none")):
+            self.smtp_security.addItem(text, value)
+        self.smtp_security.setCurrentIndex(max(0, self.smtp_security.findData(settings["smtp_security"])))
+        self.smtp_security.activated.connect(
+            lambda _i: self.smtp_port.setValue({"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security.currentData()]))
+        for field in (self.email_to, self.smtp_user, self.smtp_password, self.smtp_host):
+            field.setMaximumWidth(260)
+        test_email = text_button("Send test email")
+        test_email.clicked.connect(self.send_test_email)
         export = text_button("Export settings…")
         export.setToolTip("Save playlists, schedule and settings to a file, to back up or set up another computer")
         export.clicked.connect(self.export_settings)
@@ -2052,6 +2077,19 @@ class SettingsDialog(QtWidgets.QDialog):
                            note="On the computer you control zones from: a warning when a zone has been offline, "
                                 "reconnecting or silent during its schedule for 3 minutes."),
                        spacing=0)
+        email = vbox(label("EMAIL ALERTS", "section"),
+                     row("Also email me these warnings", self.email_on,
+                         note="And again when the zone plays again. Needs this computer to stay on."),
+                     row("Send alerts to", self.email_to, note="Several addresses: separate them with commas."),
+                     row("Send from (email account)", self.smtp_user,
+                         note="An account T-Play may send from. A separate Gmail account works well."),
+                     row("App password", self.smtp_password,
+                         note="For Gmail: Google account → Security → 2-Step Verification on → App passwords. "
+                              "Kept only on this computer, never exported."),
+                     row("Mail server", self.smtp_host, self.smtp_port,
+                         note="Gmail: smtp.gmail.com, 587. Outlook/Microsoft 365: smtp.office365.com, 587."),
+                     row("Security", self.smtp_security, test_email),
+                     spacing=0)
         backup = vbox(label("BACKUP", "section"),
                       row("Settings file", export, import_button,
                           note="Playlists, schedule, operating hours, zone control and other settings. Not the sound "
@@ -2067,7 +2105,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(body, sound, zone_box, control, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2077,6 +2115,28 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def email_values(self):
+        return {"email_to": self.email_to.text().strip(), "smtp_user": self.smtp_user.text().strip(),
+                "smtp_password": self.smtp_password.text(), "smtp_host": self.smtp_host.text().strip(),
+                "smtp_port": self.smtp_port.value(), "smtp_security": self.smtp_security.currentData()}
+
+    def send_test_email(self):
+        from . import mailer
+        from .netcontrol import call_waiting
+        values = self.email_values()
+        QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            call_waiting(lambda: mailer.send(values, "T-Play test email",
+                                             "Email alerts from T-Play work. You will get an email when a zone "
+                                             "goes silent or offline, and when it plays again."), timeout=30)
+        except Exception as error:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "The test email was not sent.\n\n%s" % error)
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        QtWidgets.QMessageBox.information(self, APP_NAME, "Test email sent to %s. Check the inbox (and the spam "
+                                          "folder)." % values["email_to"])
 
     def export_settings(self):
         import json
@@ -2165,6 +2225,8 @@ class SettingsDialog(QtWidgets.QDialog):
         s["network_key"] = key
         s["outlet_name"] = self.outlet.text().strip()
         s["zone_alerts"] = self.zone_alerts.isChecked()
+        s.update(self.email_values())
+        s["email_on"] = self.email_on.isChecked()
         s["audio_output"] = self.output.currentData() or ""
         s["audio_output_name"] = self.output.currentText().replace(" (default)", "").replace(
             " (not connected)", "") if s["audio_output"] else ""

@@ -371,3 +371,30 @@ def test_export_and_import_settings(qapp, tmp_path, monkeypatch):
             if w.control:
                 w.control.close()
             w.close()
+
+
+def test_silent_zone_sends_email(qapp, tmp_path, monkeypatch):
+    from tplay import mailer
+    sent = []
+    monkeypatch.setattr(mailer, "send", lambda values, subject, body, timeout=20: sent.append((values, subject)))
+    win = make_window(tmp_path, "Office")
+    try:
+        win.settings.update({"email_on": True, "email_to": "owner@example.com", "smtp_user": "a@example.com",
+                             "smtp_password": "pw"})
+        page = win.zones_page
+        page.ALERT_AFTER = 0
+        address = "10.0.0.9:47810"
+        page.zones[address] = {"status": None, "error": "", "seen": 0, "remote": True}
+        page.on_answer(address, None, "timed out")
+        assert wait_until(lambda: len(sent) == 1) and "needs attention" in sent[0][1]
+        page.on_answer(address, {"zone": "Bar", "state": "playing", "schedule": ""}, "")
+        assert wait_until(lambda: len(sent) == 2) and "playing again" in sent[1][1]
+        win.settings["email_on"] = False
+        page.on_answer(address, None, "timed out")
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.2)
+        assert len(sent) == 2
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
