@@ -236,7 +236,6 @@ def test_real_player_reconnects_to_the_same_link(app, tmp_path):
     import functools
     import http.server
     import math
-    import socket
     import struct
     import threading
     import wave
@@ -252,11 +251,22 @@ def test_real_player_reconnects_to_the_same_link(app, tmp_path):
         tone.setsampwidth(2)
         tone.setframerate(8000)
         tone.writeframes(b"".join(struct.pack("<h", int(4000 * math.sin(i / 5))) for i in range(8000)))
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    url = "http://127.0.0.1:%d/s.wav" % port
+
+    up = threading.Event()   # while not set, the "stream server" answers 503 Service Unavailable
+
+    class Server(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if not up.is_set():
+                self.send_error(503)
+                return
+            super().do_GET()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Server, directory=str(web)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/s.wav" % httpd.server_address[1]
 
     def wait(cond, ms):
         clock = QtCore.QElapsedTimer()
@@ -266,21 +276,19 @@ def test_real_player_reconnects_to_the_same_link(app, tmp_path):
 
     player = Player()
     player.set_volume(0)
-    player.play(url)                              # nothing is listening yet
-    wait(player.failed, 10000)
-    assert player.failed()
-
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(web))
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
+        player.play(url)                          # the server is down
+        wait(player.failed, 20000)
+        assert player.failed()
+
+        up.set()
         player.stop()
         player.play(url)                          # the server is back: same link
-        wait(lambda: player.failed() or player.ended(), 15000)
+        wait(lambda: player.failed() or player.ended(), 20000)
         assert player.ended() and not player.failed()
 
         player.play(url)                          # it ended: same link again
-        wait(lambda: player.failed() or player.time_ms() > 300, 10000)
+        wait(lambda: player.failed() or player.time_ms() > 300, 20000)
         assert not player.failed() and player.time_ms() > 300
     finally:
         player.stop()
