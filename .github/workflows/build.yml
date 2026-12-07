@@ -42,8 +42,10 @@ jobs:
           python -X faulthandler -m pytest -v -rA -p no:cacheprovider 2>&1 | tee pytest.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
-            # Show the last lines as an error, so a crash names the test it happened in.
-            tail -n 25 pytest.log | tr '\n' '~' | sed 's/~/%0A/g' | sed 's/^/::error title=pytest exit '"$code"'::/'; echo
+            # One annotation per failure line, so the reason is readable without the full log.
+            grep -E "^(FAILED|ERROR) |Error:|Exception|^E  |Fatal Python error|Windows fatal" pytest.log | head -n 10 \
+              | sed 's/%/%25/g' | sed 's/^/::error title=pytest exit '"$code"'::/'
+            tail -n 5 pytest.log | sed 's/%/%25/g' | sed 's/^/::warning title=pytest log end::/'
           fi
           exit $code
 
