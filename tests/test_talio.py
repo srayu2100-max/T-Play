@@ -22,8 +22,9 @@ def qapp():
 
 
 class FakeTalio:
-    def __init__(self):
-        self.received, self.answers = [], []
+    def __init__(self, answer=None):
+        """answer: a fixed answer for any device key (a new T-Play joining); else only "DEV-1" is known."""
+        self.received, self.answers, self.answer = [], [], answer
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -32,12 +33,13 @@ class FakeTalio:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path != "/api/sync" or self.headers.get("Authorization") != "Bearer DEV-1":
+                known = fake.answer is not None or self.headers.get("Authorization") == "Bearer DEV-1"
+                if self.path != "/api/sync" or not known:
                     self.send_response(401)
                     self.end_headers()
                     return
                 fake.received.append(body)
-                answer = fake.answers.pop(0) if fake.answers else {"config": None, "commands": []}
+                answer = fake.answers.pop(0) if fake.answers else fake.answer or {"config": None, "commands": []}
                 data = json.dumps(answer).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
@@ -147,3 +149,54 @@ def test_only_https_except_this_computer():
     assert talio.secure("talio.example.com/api") == "https://talio.example.com/api"
     assert talio.secure("http://talio.example.com/api") == "https://talio.example.com/api"
     assert talio.secure("http://127.0.0.1:8000/api") == "http://127.0.0.1:8000/api"
+
+
+def test_old_default_address_goes_to_the_real_one(monkeypatch):
+    seen = []
+    class Opener:
+        def open(self, req, timeout=0):
+            seen.append(req.full_url)
+            raise OSError("stop")
+    monkeypatch.setattr(talio.urllib.request, "build_opener", lambda *a: Opener())
+    try:
+        talio.sync(talio.OLD_DEFAULT_URL, "tok", {})
+    except Exception:
+        pass
+    assert seen and seen[0] == talio.DEFAULT_URL + "/sync"
+
+
+def test_a_new_tplay_joins_by_itself_and_waits_for_approval(qapp, tmp_path):
+    fake = FakeTalio({"pending": True, "detail": "Waiting for approval"})
+    win = make_window(tmp_path, "Pool")
+    try:
+        assert win.settings["talio_on"] is True                       # on from the start
+        win.settings.update({"talio_token": "", "talio_url": fake.url})
+        win.talio.restart()
+        token = win.settings["talio_token"]
+        assert token.startswith("tp_") and len(token) > 40            # T-Play made its own key
+        assert wait(lambda: len(fake.received) >= 1 and win.talio.pending)
+        assert fake.received[0]["device"]["zone"] == "Pool"
+        assert "Waiting for approval" in win.talio.describe()
+        win.play_index(0)
+        fake.answer = {"commands": [{"id": "c1", "action": "pause"}], "poll_seconds": 30}   # approved in Talio
+        win.talio.sync_now()
+        assert wait(lambda: not win.talio.pending and not win.player.is_playing())
+        assert win.settings["talio_token"] == token                    # the same key, now approved
+    finally:
+        win.quitting = True
+        win.talio.timer.stop()
+        win.control.close()
+        win.close()
+        fake.close()
+
+
+def test_tests_never_join_the_real_talio(qapp, tmp_path):
+    win = make_window(tmp_path, "Spa")
+    try:
+        win.settings.update({"talio_token": "", "talio_url": talio.DEFAULT_URL})
+        win.talio.restart()
+        assert win.settings["talio_token"] == "" and not win.talio.timer.isActive()
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

@@ -135,6 +135,7 @@ def main(argv=None):
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     if args.smoke_test is not None:
+        os.environ["TPLAY_NO_TALIO"] = "1"        # a check of the app, not a venue: don't join Talio
         return smoke_test(app, args.smoke_test)
 
     from . import zones

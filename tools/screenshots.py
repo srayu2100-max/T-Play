@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("TPLAY_HOME", os.path.join(os.path.abspath(sys.argv[1]), "_settings"))
+os.environ.setdefault("TPLAY_NO_TALIO", "1")      # pictures for checking, not a venue: never join Talio
 
 from PySide6 import QtWidgets  # noqa: E402
 

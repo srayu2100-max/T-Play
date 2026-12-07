@@ -10,7 +10,9 @@ Only T-Play starts connections (outgoing HTTPS), so no ports need opening at the
 """
 
 import json
+import os
 import platform
+import secrets
 import socket
 import urllib.error
 import urllib.request
@@ -20,7 +22,8 @@ from PySide6 import QtCore
 from . import __version__
 from .net import ssl_context
 
-DEFAULT_URL = "https://talioenterprisesuite.cloud/api/tplay/v1"
+DEFAULT_URL = "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay"   # the talio-tplay function of Talio Enterprise Suite
+OLD_DEFAULT_URL = "https://talioenterprisesuite.cloud/api/tplay/v1"   # never existed; saved by copies set up before 8 Dec 2026
 POLL_SECONDS = 30
 # Settings Talio may set. Anything else in "config" is ignored.
 CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "closed_mode", "fallback_folder",
@@ -42,6 +45,8 @@ def secure(url):
 
 def sync(url, token, body, timeout=20):
     """One round trip. Returns Talio's answer (a dict). Raises with a plain reason."""
+    if (url or "").strip().rstrip("/") == OLD_DEFAULT_URL:
+        url = DEFAULT_URL
     request = urllib.request.Request(secure(url).rstrip("/") + "/sync", data=json.dumps(body).encode("utf-8"),
                                      headers={"Authorization": "Bearer " + token,
                                               "Content-Type": "application/json",
@@ -51,7 +56,14 @@ def sync(url, token, body, timeout=20):
         with opener.open(request, timeout=timeout) as response:
             answer = json.loads(response.read(4 * 1024 * 1024).decode("utf-8") or "{}")
     except urllib.error.HTTPError as error:
-        if error.code in (401, 403):
+        detail = ""
+        try:
+            detail = str(json.loads(error.read(10000).decode("utf-8") or "{}").get("detail", ""))
+        except Exception:
+            pass
+        if error.code == 403:
+            raise PermissionError(detail or "Refused in Talio.")
+        if error.code == 401:
             raise PermissionError("Talio did not accept the device token.")
         raise RuntimeError("Talio answered %d %s" % (error.code, error.reason))
     except (OSError, ValueError) as error:
@@ -83,10 +95,27 @@ class Connection(QtCore.QObject):
         self.busy = False
         self.last_ok = None         # time of the last good sync
         self.last_error = ""
+        self.pending = False        # joined, waiting for an administrator's approval in Talio
+
+    def ensure_token(self):
+        """Each T-Play makes its own secret device key the first time, and joins Talio with it: Talio lists it as
+        waiting for approval until an administrator approves it in T-Play Controller › Players."""
+        s = self.window.settings
+        if s["talio_on"] and not s["talio_token"]:
+            s["talio_token"] = "tp_" + secrets.token_urlsafe(32)
+            s.save()
+
+    def blocked(self):
+        """Tests (and the built app's own checks) never join the real Talio."""
+        s = self.window.settings
+        return bool(os.environ.get("TPLAY_NO_TALIO")) and secure(s["talio_url"]).rstrip("/") in (DEFAULT_URL, OLD_DEFAULT_URL)
 
     def restart(self):
         self.timer.stop()
         s = self.window.settings
+        if self.blocked():
+            return
+        self.ensure_token()
         if s["talio_on"] and s["talio_token"] and s["talio_url"]:
             self.timer.start(POLL_SECONDS * 1000)
             QtCore.QTimer.singleShot(1500, self.sync_now)
@@ -105,8 +134,9 @@ class Connection(QtCore.QObject):
 
     def sync_now(self):
         s = self.window.settings
-        if self.busy or not (s["talio_on"] and s["talio_token"] and s["talio_url"]):
+        if self.busy or self.blocked() or not (s["talio_on"] and s["talio_url"]):
             return
+        self.ensure_token()
         self.busy = True
         url, token, body = s["talio_url"], s["talio_token"], self.body()
         sent = len(self.results)
@@ -129,6 +159,9 @@ class Connection(QtCore.QObject):
             return
         self.last_error = ""
         self.last_ok = QtCore.QDateTime.currentDateTime()
+        self.pending = bool(answer.get("pending"))
+        if self.pending:
+            return                  # known to Talio, not approved yet: nothing to apply
         del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
         del self.plays[:answer.get("_sent_plays", 0)]
         config = answer.get("config")
@@ -167,7 +200,9 @@ class Connection(QtCore.QObject):
         if not s["talio_on"]:
             return "Off"
         if not s["talio_token"]:
-            return "Needs the device token from Talio"
+            return "Joining Talio…"
+        if self.pending and not self.last_error:
+            return "Waiting for approval in Talio (T-Play Controller › Players)"
         if self.last_error:
             return self.last_error
         if self.last_ok is None:

@@ -10,7 +10,7 @@ VPN. One T-Play **zone** (one T-Play window, e.g. "Lobby") is one device in Tali
    and shows its **device token** (a long random secret, one per zone).
 2. On the venue computer, in T-Play: **Settings → Talio Enterprise Suite**, turn on
    "Manage this zone from the Talio web app", paste the device token, keep the Talio address
-   (default `https://talioenterprisesuite.cloud/api/tplay/v1`) and press **Connect now**.
+   (default `https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay`) and press **Connect now**.
 3. From then on the zone syncs every 30 seconds (Talio can change this, see `poll_seconds`).
 
 Talio should store only a hash of each token, allow revoking it, and identify the device by the token alone.

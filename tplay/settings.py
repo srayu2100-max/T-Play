@@ -64,8 +64,8 @@ DEFAULTS = {
     "noise_on": False,            # follow the room's noise with a microphone
     "noise_device": "",
     "noise_range": 15,            # at most this many volume points up or down
-    "talio_on": False,            # managed from the Talio Enterprise Suite web app
-    "talio_url": "https://talioenterprisesuite.cloud/api/tplay/v1",
+    "talio_on": True,             # managed from the Talio Enterprise Suite web app (joins by itself, then waits for approval)
+    "talio_url": "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay",
     "talio_token": "",            # this zone's device token from Talio (never exported)
     "talio_config_version": "",   # the last settings version received from Talio
 }

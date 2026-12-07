@@ -2228,7 +2228,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_url.setMaximumWidth(320)
         self.talio_token = QtWidgets.QLineEdit(settings["talio_token"])
         self.talio_token.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.talio_token.setPlaceholderText("From the T-Play module in Talio")
+        self.talio_token.setPlaceholderText("Made by T-Play when it joins")
         self.talio_token.setMaximumWidth(320)
         connection = getattr(parent, "talio", None)
         self.talio_state = label(connection.describe() if connection else "Off", "soft", word_wrap=True)
@@ -2383,8 +2383,9 @@ class SettingsDialog(QtWidgets.QDialog):
                              note="Talio can then set playlists, play links, the schedule and volume limits, and "
                                   "play, pause or change music from anywhere. Only outgoing connections: no ports "
                                   "to open, no VPN."),
-                         row("Device token", self.talio_token,
-                             note="Each zone gets its own token in Talio. Kept on this computer, never exported."),
+                         row("Device key", self.talio_token,
+                             note="Made by T-Play itself: this zone joins Talio and waits until an administrator "
+                                  "approves it (T-Play Controller › Players). Kept on this computer, never exported."),
                          row("Talio address", self.talio_url),
                          row("Status", self.talio_state, talio_now),
                          spacing=0)
@@ -2516,15 +2517,16 @@ class SettingsDialog(QtWidgets.QDialog):
         from .netcontrol import call_waiting
         window = self.parent()
         if not self.talio_token.text().strip():
-            self.talio_state.setText("Type the device token first.")
-            return
+            import secrets
+            self.talio_token.setText("tp_" + secrets.token_urlsafe(32))
         body = {"device": talio.device_info(self.settings, self.zone), "test": True,
                 "status": window.control_status() if hasattr(window, "control_status") else {}, "results": [],
                 "alerts": [], "config_version": ""}
         url, token = self.talio_url.text().strip(), self.talio_token.text().strip()
         try:
-            call_waiting(lambda: talio.sync(url, token, body), timeout=30)
-            self.talio_state.setText("Connected. Press Done to keep the connection on.")
+            answer = call_waiting(lambda: talio.sync(url, token, body), timeout=30)
+            self.talio_state.setText("Joined: waiting for approval in Talio (T-Play Controller › Players). Press Done."
+                                     if answer.get("pending") else "Connected. Press Done to keep the connection on.")
         except Exception as error:
             self.talio_state.setText(str(error))
 

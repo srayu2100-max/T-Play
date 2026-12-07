@@ -13,6 +13,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  TPLAY_NO_TALIO: "1"   # test runs and checks of the built app never join the real Talio
+
 jobs:
   test:
     timeout-minutes: 20
