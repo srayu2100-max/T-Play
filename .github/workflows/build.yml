@@ -227,7 +227,9 @@ jobs:
           mkdir -p /tmp/apps feed && ditto dist/T-Play.app /tmp/apps/T-Play.app && touch /tmp/apps/T-Play.app/Contents/OLD_MARKER
           cp T-Play-macOS.dmg feed/
           python packaging/fake_release.py feed/T-Play-macOS.dmg 8765 &
-          sleep 2
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8765/release.json && break; sleep 1; done
+          curl -sf -o /dev/null -w "::notice title=Feed check (macOS)::release.json answered in %{time_total}s\n" http://127.0.0.1:8765/release.json
+          curl -sf -o /dev/null -w "::notice title=Feed check (macOS)::DMG downloaded by curl in %{time_total}s\n" http://127.0.0.1:8765/T-Play-macOS.dmg
           out=$(/tmp/apps/T-Play.app/Contents/MacOS/T-Play --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (macOS)::/'; exit 1; }
           echo "$out"
           for i in $(seq 1 90); do grep -q -e installed -e failed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
