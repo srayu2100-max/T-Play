@@ -56,6 +56,7 @@ DEFAULTS = {
     "line_to": "",                # user, group or room id that gets the messages
     "daily_report_on": False,     # a daily message with every zone's status
     "daily_report_time": "09:00",
+    "daily_report_last": "",      # date the daily message last went out (YYYY-MM-DD)
     "remote_on": False,           # phone remote: a web page on the local network
     "staff_pin": "",              # staff: play/pause, next, volume (within the limit)
     "manager_pin": "",            # manager: everything, including music and the schedule switch

@@ -2195,6 +2195,29 @@ class SettingsDialog(QtWidgets.QDialog):
             lambda _i: self.smtp_port.setValue({"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security.currentData()]))
         for field in (self.email_to, self.smtp_user, self.smtp_from, self.smtp_password, self.smtp_host):
             field.setMaximumWidth(260)
+        self.telegram_on = QtWidgets.QCheckBox()
+        self.telegram_on.setChecked(settings["telegram_on"])
+        self.telegram_token = QtWidgets.QLineEdit(settings["telegram_token"])
+        self.telegram_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.telegram_token.setPlaceholderText("123456:ABC… from @BotFather")
+        self.telegram_chat = QtWidgets.QLineEdit(settings["telegram_chat"])
+        self.telegram_chat.setPlaceholderText("Chat or group ID, e.g. -1001234567890")
+        self.line_on = QtWidgets.QCheckBox()
+        self.line_on.setChecked(settings["line_on"])
+        self.line_token = QtWidgets.QLineEdit(settings["line_token"])
+        self.line_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.line_token.setPlaceholderText("Channel access token")
+        self.line_to = QtWidgets.QLineEdit(settings["line_to"])
+        self.line_to.setPlaceholderText("User, group or room ID (U… / C… / R…)")
+        for field in (self.telegram_token, self.telegram_chat, self.line_token, self.line_to):
+            field.setMaximumWidth(260)
+        self.daily_on = QtWidgets.QCheckBox()
+        self.daily_on.setChecked(settings["daily_report_on"])
+        self.daily_time = QtWidgets.QTimeEdit(QtCore.QTime.fromString(settings["daily_report_time"], "HH:mm"))
+        self.daily_time.setDisplayFormat("HH:mm")
+        self.daily_time.setFixedWidth(90)
+        test_chat = text_button("Send test message")
+        test_chat.clicked.connect(self.send_test_chat)
         test_email = text_button("Send test email")
         test_email.clicked.connect(self.send_test_email)
         hint = PROVIDERS.get(settings["email_provider"], PROVIDERS["other"])[6]
@@ -2322,6 +2345,21 @@ class SettingsDialog(QtWidgets.QDialog):
                      row("Mail server", self.smtp_host, self.smtp_port),
                      row("Security", self.smtp_security, test_email),
                      spacing=0)
+        chats = vbox(label("LINE AND TELEGRAM ALERTS", "section"),
+                     row("Send warnings to Telegram", self.telegram_on,
+                         note="Make a bot with @BotFather, add it to your group, then type its token and the "
+                              "group's chat ID."),
+                     row("Telegram bot token", self.telegram_token),
+                     row("Telegram chat ID", self.telegram_chat),
+                     row("Send warnings to LINE", self.line_on,
+                         note="Needs a LINE Official Account with the Messaging API: its channel access token, "
+                              "and the ID of the user or group to send to."),
+                     row("LINE channel access token", self.line_token),
+                     row("LINE user or group ID", self.line_to, test_chat),
+                     row("Daily status message", self.daily_on, self.daily_time,
+                         note="Every day at this time: every zone and what it plays, sent to e-mail, LINE and "
+                              "Telegram (whichever are on). Tokens stay on this computer, never exported."),
+                     spacing=0)
         backup = vbox(label("BACKUP", "section"),
                       row("Automatic backups", restore,
                           note="T-Play copies its settings every day and before every update, and keeps the "
@@ -2340,7 +2378,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, email, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, talio_box, body, sound, zone_box, control, email, chats, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2413,6 +2451,30 @@ class SettingsDialog(QtWidgets.QDialog):
         self.imported = bool(self.settings.update({k: v for k, v in data.items() if k not in keep}))
         self.settings.save()
         QtWidgets.QDialog.accept(self)
+
+    def chat_values(self):
+        return {"telegram_on": self.telegram_on.isChecked(), "telegram_token": self.telegram_token.text().strip(),
+                "telegram_chat": self.telegram_chat.text().strip(), "line_on": self.line_on.isChecked(),
+                "line_token": self.line_token.text().strip(), "line_to": self.line_to.text().strip(),
+                "daily_report_on": self.daily_on.isChecked(),
+                "daily_report_time": self.daily_time.time().toString("HH:mm")}
+
+    def send_test_chat(self):
+        from . import notify
+        from .netcontrol import call_waiting
+        values = dict(self.settings.data, **self.chat_values())
+        values.update(telegram_on=bool(values["telegram_token"]), line_on=bool(values["line_token"]))
+        if not notify.channels(values):
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Fill in Telegram or LINE first.")
+            return
+        failed = call_waiting(lambda: notify.send(values, "T-Play test message",
+                                                  "Warnings from T-Play will arrive here.", include_email=False),
+                              timeout=40)
+        sent = [c for c in notify.channels(values) if c not in [name for name, _e in failed]]
+        text = ("Sent to %s." % " and ".join(sent)) if sent else ""
+        if failed:
+            text += "\n\nNot sent:\n" + "\n".join("%s: %s" % pair for pair in failed)
+        (QtWidgets.QMessageBox.warning if failed else QtWidgets.QMessageBox.information)(self, APP_NAME, text.strip())
 
     def email_values(self):
         return {"email_to": self.email_to.text().strip(), "smtp_user": self.smtp_user.text().strip(),
@@ -2549,6 +2611,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["control_on"] = self.control_on.isChecked()
         s["network_key"] = key
         s["zone_alerts"] = self.zone_alerts.isChecked()
+        s.update(self.chat_values())
         s.update(self.email_values())
         s["email_on"] = self.email_on.isChecked()
         s["audio_output"] = self.output.currentData() or ""

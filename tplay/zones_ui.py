@@ -255,6 +255,9 @@ class ZonesPage(QtWidgets.QWidget):
 
         self.poll_timer = QtCore.QTimer(self)
         self.poll_timer.timeout.connect(self.poll)
+        self.report_timer = QtCore.QTimer(self)
+        self.report_timer.timeout.connect(self.check_daily_report)
+        self.report_timer.start(60000)
         self.refresh()
         QtCore.QTimer.singleShot(0, self.update_watch)     # warn about silent zones from the start
 
@@ -427,25 +430,59 @@ class ZonesPage(QtWidgets.QWidget):
                                text, time.strftime("%H:%M on %d %b %Y", time.localtime(entry["since"]))))
         self.update_alert_box()
 
-    def email(self, subject, body):
-        from . import mailer
+    def email(self, subject, body, daily=False):
+        """Send a warning (or the daily status) by e-mail, LINE and Telegram, whichever are set up."""
+        from . import notify
         settings = self.main.settings
-        if not (settings["zone_alerts"] and mailer.ready(settings)):
+        if not daily and not settings["zone_alerts"]:
             return
-        values = {key: settings[key] for key in ("email_to", "smtp_host", "smtp_port", "smtp_security",
-                                                  "smtp_user", "smtp_password")}
+        if not notify.anything_on(settings):
+            return
+        values = dict(settings.data)            # a copy: the sending happens on another thread
 
         def work():
-            try:
-                mailer.send(values, subject, body)
-                self.signals.mailed.emit("")
-            except Exception as error:
-                self.signals.mailed.emit(str(error))
+            failed = notify.send(values, subject, body)
+            self.signals.mailed.emit("; ".join("%s: %s" % pair for pair in failed))
         self.pool.submit(work)
 
     def on_mailed(self, error):
         if error:
-            self.main.statusBar().showMessage("Alert email not sent: %s" % error, 60000)
+            self.main.statusBar().showMessage("Alert not sent: %s" % error, 60000)
+
+    # ---- daily status message -----------------------------------------------
+
+    def status_lines(self):
+        """One line per zone known here, this window first."""
+        own = self.main.control_status()
+        lines = ["%s: %s%s" % (own["zone"], STATE_TEXT.get(own["state"], own["state"]).lower(),
+                               " · " + own["title"] if own.get("title") else "")]
+        for address, entry in sorted(self.zones.items()):
+            if self.is_self(address):
+                continue
+            status = entry.get("status")
+            if status is None:
+                lines.append("%s: NOT CONNECTED" % self.zone_name(address))
+            else:
+                lines.append("%s: %s%s" % (self.zone_name(address), STATE_TEXT.get(status.get("state"), "?").lower(),
+                                           " · " + status["title"] if status.get("title") else ""))
+        return lines
+
+    def check_daily_report(self, now=None):
+        settings = self.main.settings
+        now = now or time.localtime()
+        today = time.strftime("%Y-%m-%d", now)
+        if not settings["daily_report_on"] or settings["daily_report_last"] == today:
+            return False
+        if time.strftime("%H:%M", now) < settings["daily_report_time"]:
+            return False
+        settings["daily_report_last"] = today
+        self.main.save_queue()
+        name = settings["business_name"] or "T-Play"
+        problems = [line for line in self.status_lines() if "NOT CONNECTED" in line or "reconnecting" in line]
+        subject = "%s: daily music status%s" % (name, " · %d need attention" % len(problems) if problems else
+                                                " · all fine")
+        self.email(subject, "\n".join(self.status_lines()), daily=True)
+        return True
 
     def current_alerts(self):
         """Warnings now showing, for Talio: [{"zone", "outlet", "problem", "since"}]."""
