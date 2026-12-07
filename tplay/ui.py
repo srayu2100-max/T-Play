@@ -42,16 +42,16 @@ def clock(ms):
 
 def app_icon():
     """The T-Play icon, drawn in code so no image file is needed."""
-    pixmap = QtGui.QPixmap(64, 64)
+    pixmap = QtGui.QPixmap(256, 256)
     pixmap.fill(Qt.transparent)
     painter = QtGui.QPainter(pixmap)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.setBrush(QtGui.QColor(ACCENT))
     painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    painter.drawRoundedRect(16, 16, 224, 224, 56, 56)
     painter.setPen(QtGui.QColor("#1c1c1e"))
     font = painter.font()
-    font.setPixelSize(38)
+    font.setPixelSize(152)
     font.setBold(True)
     painter.setFont(font)
     painter.drawText(pixmap.rect(), Qt.AlignCenter, "T")

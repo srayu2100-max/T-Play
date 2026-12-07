@@ -18,16 +18,26 @@ Created by Max (Aitthiphol Kamolsatian).
 
 ## Get the app
 
-**Ready-made app:** on GitHub, open the Actions tab, choose "Build T-Play", press "Run workflow", and download the T-Play file for your system when it finishes.
+Every change pushed to `main` is tested and built on Windows, macOS and Linux. To download a build: open the **Actions** tab, click the newest "Build T-Play" run with a green tick, and download from **Artifacts** at the bottom. (Push a tag such as `v0.3.0` and the three downloads also appear on the **Releases** page.)
 
-**From the code:** install [Python 3.9 or newer](https://www.python.org/downloads/), then in a terminal inside this folder:
+| System | Download | How to start |
+|---|---|---|
+| Windows 10 / 11 (64-bit) | `T-Play-Windows` | Unzip, open the `T-Play` folder, double-click `T-Play.exe`. If Windows SmartScreen warns, choose **More info → Run anyway**. |
+| macOS 12 or newer | `T-Play-macOS` | Unzip and drag `T-Play.app` to Applications. The first time, right-click it and choose **Open**, then **Open** again (the app is not signed by Apple yet). |
+| Linux (64-bit) | `T-Play-Linux` | Extract, then run `./T-Play` in the folder. Run `./install-linux.sh` once to add it to your applications menu. |
+
+**From the code** (any of the three systems): install [Python 3.10 or newer](https://www.python.org/downloads/), then in a terminal inside this folder:
 
 ```
 pip install -r requirements.txt
 python -m tplay
 ```
 
-Options: `--autoplay` starts playing the saved queue at once; `--background` starts without opening the window.
+Options: `--autoplay` starts playing the saved queue at once; `--background` starts without opening the window; `--smoke-test` checks that playback works and exits.
+
+On Linux, the system needs PulseAudio or PipeWire for sound (standard on Ubuntu, Fedora, Mint and most desktops).
+
+Settings and the offline cache are kept in `%APPDATA%\T-Play` on Windows, `~/Library/Application Support/T-Play` on macOS, and `~/.config/t-play` on Linux.
 
 ## How playback works
 

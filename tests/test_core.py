@@ -113,6 +113,23 @@ def test_settings_round_trip_and_bad_values(tmp_path):
         settings["nope"] = 1
 
 
+@pytest.mark.skipif(not __import__("sys").platform.startswith("win"), reason="Windows only")
+def test_autostart_windows(monkeypatch):
+    monkeypatch.setattr(autostart, "NAME", "T-Play-test")   # never touch a real T-Play entry
+    autostart.enable(cmd=[r"C:\Program Files\T-Play\T-Play.exe", "--autoplay"])
+    try:
+        assert autostart.is_enabled()
+    finally:
+        autostart.disable()
+    assert not autostart.is_enabled()
+
+
+def test_windows_paths_are_not_links():
+    from tplay.playlist import ext_of, is_url
+    assert not is_url(r"C:\Music\song.mp3")
+    assert ext_of(r"C:\Music\song.MP3") == ".mp3"
+
+
 def test_autostart_mac_and_linux(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     home = str(tmp_path)

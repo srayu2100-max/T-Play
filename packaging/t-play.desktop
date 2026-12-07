@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=T-Play
+Comment=Music player that keeps playing all day, online or offline
+Exec=T-Play
+Icon=t-play
+Terminal=false
+Categories=AudioVideo;Audio;Player;
