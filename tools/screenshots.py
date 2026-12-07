@@ -117,6 +117,35 @@ def main(folder):
         dialog.show()
         shot(dialog, name)
         dialog.close()
+    # Zone controller with outlets like the design (sample answers; no network needed).
+    page = window.zones_page
+    page.ask = page.poll = lambda *a: None
+    settings["network_key"], settings["control_on"] = "K7QM-4XPA-93RD-2WEF", True
+
+    def zone(name, outlet, state, kind, title, artist, schedule, volume, muted=False):
+        return {"zone": name, "outlet": outlet, "state": state, "kind": kind, "title": title, "artist": artist,
+                "schedule": schedule, "volume": volume, "muted": muted, "playlists": ["Evening lounge"],
+                "streams": [["http://muxu.mewstream.com:8090/stream", "Lobby radio"]]}
+    samples = {
+        "192.168.1.20:47810": zone("Lobby", "Main hotel", "playing", "stream", "Lobby radio", "Lumen Row — Glass Harbour",
+                                   "By schedule · until 23:00", 45),
+        "192.168.1.20:47811": zone("La Brasserie & Pool", "Main hotel", "playing", "playlist", "Evening lounge",
+                                   "Halden — Low Tide", "By schedule · until 22:00", 60),
+        "192.168.1.21:47810": zone("Spa", "Main hotel", "paused", "stream", "Spa radio", "", "Closed", 30, True),
+        "10.8.0.5:47810": zone("Café", "City outlet", "playing", "playlist", "Morning focus", "Maren Vale — Paper Sun",
+                               "By schedule · until 17:00", 50),
+        "10.8.1.9:47810": None,
+    }
+    for address, status in samples.items():
+        page.zones[address] = {"status": status, "remote": not address.startswith("192."), "seen": 1,
+                               "error": "" if status else "timed out",
+                               "outlet": "Riverside bar" if not status else status["outlet"]}
+    page.names["10.8.1.9:47810"] = "Riverside bar"
+    window.show_page(window.PAGE_ZONES)
+    shot(window, "13-zone-controller")
+    page.choose_outlet("Main hotel")
+    shot(window, "14-zone-controller-outlet")
+    page.choose_outlet("\x00all")
     window.show_page(window.PAGE_SONGS)
     window.resize(960, 600)
     shot(window, "8-main-small-window")

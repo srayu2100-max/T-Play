@@ -195,3 +195,25 @@ def test_schedule_window_buttons_work(window, quiet, which):
     QtWidgets.QApplication.processEvents()
     assert check_buttons(dialog, quiet) == []
     dialog.close()
+
+
+def test_every_zone_controller_button_works(window, quiet):
+    page = window.zones_page
+    address = "10.0.0.7:47810"
+    page.zones[address] = {"status": {"zone": "Spa", "outlet": "Main hotel", "state": "playing", "title": "Spa",
+                                      "artist": "", "kind": "stream", "volume": 40, "muted": False,
+                                      "schedule": "By schedule · until 22:00", "playlists": ["Calm"],
+                                      "streams": [["http://x/stream", "Spa radio"]]},
+                           "error": "", "seen": 0, "remote": True}
+    sent = []
+    page.send = lambda addr, action, value=None: sent.append((addr, action, value))
+    page.ask = lambda addr: None
+    window.show_page(window.PAGE_ZONES)
+    QtWidgets.QApplication.processEvents()
+    page.forget = lambda addr: sent.append((addr, "forget", None))
+    for card in page.cards.values():
+        card.forget.clicked.disconnect()
+        card.forget.clicked.connect(lambda: page.forget(address))
+    assert check_buttons(page, quiet) == []
+    assert {a for _, a, _ in sent} >= {"previous", "next", "pause", "mute", "forget"}
+    window.show_page(window.PAGE_SONGS)

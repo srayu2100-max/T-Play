@@ -23,6 +23,10 @@ DEFAULTS = {
     "use_hours": False,           # play the schedule only within operating hours
     "hours": {str(d): ["07:00", "23:00"] for d in range(7)},
     "closed_mode": "silent",      # when closed: "silent" or "quiet" (fallback folder at 20%)
+    "control_on": False,          # let other T-Play computers control this window (needs network_key)
+    "network_key": "",            # the same key on every T-Play computer of the business
+    "outlet_name": "",            # e.g. "Main hotel"; zones are grouped by outlet in the zone controller
+    "remote_outlets": [],         # zone addresses typed in by hand ("10.8.0.5:47810"), e.g. over a VPN
     "audio_output": "",           # sound output device id; "" = the system's default
     "audio_output_name": "",      # its name, shown if the device is unplugged
     "current": 0,

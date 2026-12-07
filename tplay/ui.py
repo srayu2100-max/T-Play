@@ -121,7 +121,7 @@ class Signals(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS, PAGE_SCHEDULE = range(4)
+    PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS, PAGE_SCHEDULE, PAGE_ZONES = range(5)
 
     def __init__(self, settings, player, autoplay=False):
         super().__init__()
@@ -170,6 +170,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_timer = QtCore.QTimer(self)
         self.schedule_timer.timeout.connect(self.run_schedule)
         self.schedule_timer.start(15000)
+        # Zone control from other T-Play computers (off until turned on in Settings).
+        self.control = None
+        self.volume_before_mute = None
+        self.announce_timer = QtCore.QTimer(self)
+        self.announce_timer.timeout.connect(self.announce)
 
         self.zone = settings["zone_name"]
         self.setWindowTitle("%s — %s" % (APP_NAME, self.zone) if self.zone else APP_NAME)
@@ -197,6 +202,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.first_update_check.start(20000)
         if (autoplay or settings["autoplay_on_start"]) and self.queue:
             QtCore.QTimer.singleShot(0, lambda: self.play_index(self.current))
+        self.restart_control()
         self.first_schedule_run = QtCore.QTimer(self)   # after the queue starts, so the schedule wins
         self.first_schedule_run.setSingleShot(True)
         self.first_schedule_run.timeout.connect(self.run_schedule)
@@ -288,6 +294,7 @@ class MainWindow(QtWidgets.QMainWindow):
         new_playlist = self._nav("New playlist", "plus", self.new_playlist)
         playlists = vbox(self._section("PLAYLISTS"), self.playlist_box, new_playlist, spacing=2)
         self.nav_schedule = self._nav("Weekly schedule", "calendar", lambda: self.show_page(self.PAGE_SCHEDULE), True)
+        self.nav_zones = self._nav("Zone controller", "zones", lambda: self.show_page(self.PAGE_ZONES), True)
         schedule_nav = vbox(self._section("SCHEDULE"), self.nav_schedule,
                             self._nav("Operating hours", "clock", lambda: self.schedule_page.edit_hours()),
                             spacing=2)
@@ -302,7 +309,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         content = QtWidgets.QWidget()
         content.setObjectName("transparent")
-        content.setLayout(vbox(library, schedule_nav, sources, playlists, None, startup, spacing=20,
+        zones_nav = vbox(self._section("ZONES"), self.nav_zones, spacing=2)
+        content.setLayout(vbox(library, schedule_nav, zones_nav, sources, playlists, None, startup, spacing=20,
                                margins=(10, 16, 10, 16)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -325,6 +333,9 @@ class MainWindow(QtWidgets.QMainWindow):
         from .schedule_ui import SchedulePage
         self.schedule_page = SchedulePage(self)
         self.pages.addWidget(self.schedule_page)
+        from .zones_ui import ZonesPage
+        self.zones_page = ZonesPage(self)
+        self.pages.addWidget(self.zones_page)
         return self.pages
 
     def _songs_page(self):
@@ -635,12 +646,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_library()
         self.pages.setCurrentIndex(index)
         for page, button in ((self.PAGE_SONGS, self.nav_songs), (self.PAGE_ALBUMS, self.nav_albums),
-                             (self.PAGE_ARTISTS, self.nav_artists), (self.PAGE_SCHEDULE, self.nav_schedule)):
+                             (self.PAGE_ARTISTS, self.nav_artists), (self.PAGE_SCHEDULE, self.nav_schedule),
+                             (self.PAGE_ZONES, self.nav_zones)):
             button.setChecked(page == index)
         if index in (self.PAGE_ALBUMS, self.PAGE_ARTISTS):
             self.refresh_groups()
         if index == self.PAGE_SCHEDULE:
             self.schedule_page.refresh()
+        self.zones_page.set_active(index == self.PAGE_ZONES and self.views.currentIndex() == 0)
 
     def show_library(self):
         self.views.setCurrentIndex(0)
@@ -1316,6 +1329,8 @@ class MainWindow(QtWidgets.QMainWindow):
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() == QtWidgets.QDialog.Accepted:
             self.apply_output()
+            self.restart_control()
+            self.zones_page.refresh()
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
             self.cache.enforce_limit()
             self.failed.clear()
@@ -1433,6 +1448,118 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_playing_ui(False)
             self.statusBar().showMessage("Closed: the schedule has stopped the music until opening time.", 15000)
 
+    def schedule_summary(self):
+        """One line about the schedule for this window, e.g. "By schedule · until 17:00"."""
+        items, hours = self.schedule_state()
+        if not self.settings["schedule_on"] or (not items and hours is None):
+            return "No schedule"
+        now = self.clock()
+        if self.manual_until and now < self.manual_until:
+            return "Changed by hand · schedule resumes at %s" % self.manual_until.strftime("%H:%M")
+        item = sc.active_item(now, items, hours)
+        if item:
+            return "By schedule · until %s" % sc.end_text(item["end"])
+        if hours is not None and not sc.is_open(now, hours):
+            return "Closed"
+        change = sc.next_change(now, items, hours)
+        return "Nothing scheduled now" + (" · next at %s" % change.strftime("%H:%M") if change else "")
+
+    # ---- zone control from other computers --------------------------------
+
+    def restart_control(self):
+        """Start or stop this window's zone-control service to match Settings."""
+        if self.control:
+            self.control.close()
+            self.control = None
+        self.announce_timer.stop()
+        s = self.settings
+        if not (s["control_on"] and s["network_key"]):
+            return
+        from . import netcontrol
+        try:
+            self.control = netcontrol.ControlServer(s["network_key"], self.control_status, self.control_command)
+        except OSError as error:
+            self.statusBar().showMessage("Zone control could not start: %s" % error, 15000)
+            return
+        self.announce()
+        self.announce_timer.start(5000)
+
+    def announce(self):
+        if self.control:
+            from . import netcontrol
+            netcontrol.announce({"zone": self.zone or "Main", "outlet": self.settings["outlet_name"]},
+                                self.control.port)
+
+    def control_status(self):
+        """What this zone is doing, for zone controllers."""
+        track, title, artist = self.current_text()
+        if self.retry_timer.isActive():
+            state = "reconnecting"
+        elif self.active and self.player.is_playing():
+            state = "playing"
+        elif self.active:
+            state = "paused"
+        else:
+            state = "stopped"
+        streams = {}
+        for item in sc.clean_items(self.settings["schedule"]):
+            if item["kind"] == "stream":
+                streams[item["source"]] = item["name"]
+        for queued in self.queue:
+            if self.is_live(queued):
+                streams.setdefault(queued.source, queued.title)
+        return {"zone": self.zone or "Main", "outlet": self.settings["outlet_name"], "version": __version__,
+                "state": state, "title": title, "artist": artist,
+                "kind": ("stream" if track and self.is_live(track) else "playlist") if track else "",
+                "volume": self.volume.value(), "muted": self.volume_before_mute is not None,
+                "schedule": self.schedule_summary(),
+                "playlists": sorted(self.saved_playlists(), key=str.lower),
+                "streams": [[url, name] for url, name in streams.items()]}
+
+    def control_command(self, action, value=None):
+        """Carry out a command from a zone controller, then report the new status."""
+        if action == "play":
+            if not self.active:
+                self.play_index(self.current)
+            elif not self.player.is_playing():
+                self.player.resume()
+                self.set_playing_ui(True)
+        elif action == "pause":
+            if self.active and self.player.is_playing():
+                self.player.pause()
+                self.set_playing_ui(False)
+                self.note_manual()
+        elif action == "next":
+            self.next_track(auto=False)
+        elif action == "previous":
+            self.previous_track()
+        elif action == "volume":
+            self.volume_before_mute = None
+            self.volume.setValue(max(0, min(100, int(value))))
+        elif action == "mute":
+            if self.volume_before_mute is None:
+                self.volume_before_mute = self.volume.value()
+                self.volume.setValue(0)
+            else:
+                self.volume.setValue(self.volume_before_mute)
+                self.volume_before_mute = None
+        elif action == "play_playlist":
+            if str(value) not in self.saved_playlists():
+                raise ValueError("No playlist called %s here." % value)
+            self.load_playlist(str(value))
+        elif action == "play_stream":
+            link = str(value or "")
+            if "://" not in link:
+                raise ValueError("Not a stream link.")
+            self.note_manual()
+            name = next((n for u, n in self.control_status()["streams"] if u == link), "")
+            self.retry_timer.stop()
+            self.queue, self.current, self.on_fallback = [Track(link, name)], 0, False
+            self.play_index(0)
+        else:
+            raise ValueError("Unknown command: %s" % action)
+        return self.control_status()
+
     def reload_schedule(self):
         """Another window changed this zone's schedule: read it again and act on it."""
         from .settings import Settings
@@ -1533,6 +1660,9 @@ class MainWindow(QtWidgets.QMainWindow):
             event.ignore()
             return
         self.save_queue()
+        if self.control:
+            self.control.close()
+            self.control = None
         if self.tray:
             self.tray.hide()
         self.player.stop()
@@ -1786,6 +1916,17 @@ class SettingsDialog(QtWidgets.QDialog):
         self.auto_update = QtWidgets.QCheckBox()
         self.auto_update.setChecked(settings["auto_update"])
         self.zone = settings["zone_name"]
+        self.control_on = QtWidgets.QCheckBox()
+        self.control_on.setChecked(settings["control_on"])
+        self.outlet = QtWidgets.QLineEdit(settings["outlet_name"])
+        self.outlet.setPlaceholderText("e.g. Main hotel")
+        self.outlet.setMaximumWidth(260)
+        self.network_key = QtWidgets.QLineEdit(settings["network_key"])
+        self.network_key.setPlaceholderText("Same key on every T-Play computer")
+        self.network_key.setMaximumWidth(260)
+        new_key = text_button("New key")
+        new_key.setToolTip("Make a new random key. Then type the same key on your other T-Play computers.")
+        new_key.clicked.connect(self.make_key)
 
         from .player import Player
         self.output = QtWidgets.QComboBox()
@@ -1848,6 +1989,13 @@ class SettingsDialog(QtWidgets.QDialog):
         zone_rows.append(row("Each zone is its own T-Play window with its own queue, volume and sound output.",
                              add_zone))
         zone_box = vbox(label("ZONES ON THIS COMPUTER", "section"), *zone_rows, spacing=0)
+        control = vbox(label("ZONE CONTROL", "section"),
+                       row("Allow other T-Play computers to control this one", self.control_on,
+                           note="They can see what plays here and change music and volume, with the network key."),
+                       row("Outlet name", self.outlet, note="Zones are grouped by outlet in the zone controller."),
+                       row("Network key", self.network_key, new_key,
+                           note="Use the same key on every T-Play computer of your business. Keep it private."),
+                       spacing=0)
         updates = vbox(label("UPDATES", "section"),
                        row("Update automatically when a new version is released", self.auto_update,
                            note="T-Play restarts for a few seconds and keeps playing."),
@@ -1858,7 +2006,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(body, sound, zone_box, offline, playback, updates, spacing=20,
+        content.setLayout(vbox(body, sound, zone_box, control, offline, playback, updates, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -1868,6 +2016,10 @@ class SettingsDialog(QtWidgets.QDialog):
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
         self.setLayout(vbox(scroll, footer, spacing=0))
         self.resize(720, 780)
+
+    def make_key(self):
+        from .netcontrol import new_key
+        self.network_key.setText(new_key())
 
     def add_zone(self):
         name, ok = QtWidgets.QInputDialog.getText(self, "Add zone", "Zone name (for example Lobby, Spa, Pool):")
@@ -1900,6 +2052,15 @@ class SettingsDialog(QtWidgets.QDialog):
         s["repeat"] = self.repeat.isChecked()
         s["shuffle"] = self.shuffle.isChecked()
         s["auto_update"] = self.auto_update.isChecked()
+        key = self.network_key.text().strip()
+        if self.control_on.isChecked() and not key:
+            from .netcontrol import new_key
+            key = new_key()
+            QtWidgets.QMessageBox.information(self, APP_NAME, "A network key was made for you: %s\n\nType the same "
+                                              "key on your other T-Play computers (Settings → Zone control)." % key)
+        s["control_on"] = self.control_on.isChecked()
+        s["network_key"] = key
+        s["outlet_name"] = self.outlet.text().strip()
         s["audio_output"] = self.output.currentData() or ""
         s["audio_output_name"] = self.output.currentText().replace(" (default)", "").replace(
             " (not connected)", "") if s["audio_output"] else ""
