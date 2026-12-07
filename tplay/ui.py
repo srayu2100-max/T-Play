@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt
 from . import APP_NAME, AUTHOR, __version__, autostart, icy
 from .cache import Cache, Downloader
 from .playlist import Track, is_downloadable, is_url, load_source, scan_folder, title_from
-from .widgets import (ACCENT, BG, MUTED, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
+from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
                       play_button, set_play_state, style_sheet, text_button)
 
 GB = 1024 ** 3
@@ -285,12 +285,16 @@ class MainWindow(QtWidgets.QMainWindow):
         play_all.clicked.connect(lambda: self.play_index(0))
         shuffle = text_button("Shuffle")
         shuffle.clicked.connect(self.shuffle_play)
+        self.remove_button = text_button("Remove")
+        self.remove_button.setToolTip("Remove the selected songs or links from the queue (Delete key)")
+        self.remove_button.clicked.connect(self.remove_selected)
         clear = text_button("Clear")
         clear.setToolTip("Remove every song from the queue")
         clear.clicked.connect(self.clear_queue)
-        top = hbox(self.art_small, titles, None, self.offline_check, play_all, shuffle, clear, spacing=16)
+        top = hbox(self.art_small, titles, None, self.offline_check, play_all, shuffle, self.remove_button, clear,
+                   spacing=12)
         top.setAlignment(self.art_small, Qt.AlignBottom)
-        for widget in (self.offline_check, play_all, shuffle, clear):
+        for widget in (self.offline_check, play_all, shuffle, self.remove_button, clear):
             top.setAlignment(widget, Qt.AlignBottom)
 
         self.url_edit = QtWidgets.QLineEdit()
@@ -316,12 +320,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.setItemDelegate(RowDelegate(self.table))
         self.table.setTextElideMode(Qt.ElideRight)
-        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setFocusPolicy(Qt.ClickFocus)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.table_menu)
+        self.table.itemSelectionChanged.connect(self.update_remove_button)
+        self.table.installEventFilter(self)   # Delete / Backspace removes the selected rows
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -626,10 +634,10 @@ class MainWindow(QtWidgets.QMainWindow):
                      self._cell(status, TEXT if status in ("Saved", "Local file") else MUTED),
                      self._cell(time_text, MUTED, Qt.AlignRight | Qt.AlignVCenter))
             for column, item in enumerate(cells):
+                item.setData(PLAYING_ROLE, playing)
                 self.table.setItem(row, column, item)
-        if self.queue:
-            self.table.selectRow(self.current)   # the playing song's row is highlighted
         self.apply_filter()
+        self.update_remove_button()
 
         offline = self.settings["offline"]
         self.count_label.setText("%d %s in queue%s%s" % (
@@ -758,6 +766,68 @@ class MainWindow(QtWidgets.QMainWindow):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Open folder")
         if folder:
             self.add_source(folder)
+
+    def eventFilter(self, watched, event):
+        if (watched is self.table and event.type() == QtCore.QEvent.KeyPress
+                and event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.selected_rows()):
+            self.remove_selected()
+            return True
+        return super().eventFilter(watched, event)
+
+    def selected_rows(self):
+        return sorted({index.row() for index in self.table.selectionModel().selectedRows()
+                       if not self.table.isRowHidden(index.row())})
+
+    def update_remove_button(self):
+        count = len(self.selected_rows())
+        self.remove_button.setEnabled(count > 0)
+        self.remove_button.setText("Remove %d" % count if count > 1 else "Remove")
+
+    def table_menu(self, point):
+        row = self.table.rowAt(point.y())
+        if row < 0:
+            return
+        if row not in self.selected_rows():
+            self.table.selectRow(row)
+        rows = self.selected_rows()
+        menu = QtWidgets.QMenu(self)
+        if len(rows) == 1:
+            menu.addAction("Play", lambda: self.play_index(rows[0]))
+        menu.addAction("Remove from queue" if len(rows) == 1 else "Remove %d from queue" % len(rows),
+                       self.remove_selected)
+        menu.exec(self.table.viewport().mapToGlobal(point))
+
+    def remove_selected(self):
+        self.remove_tracks(self.selected_rows())
+
+    def remove_tracks(self, rows):
+        """Take songs or links out of the queue. Removing the playing one moves on to the next."""
+        rows = sorted({r for r in rows if 0 <= r < len(self.queue)}, reverse=True)
+        if not rows:
+            return
+        removing_current = self.current in rows
+        was_playing = self.active or self.retry_timer.isActive()
+        for row in rows:
+            del self.queue[row]
+            if row < self.current:
+                self.current -= 1
+        self.table.clearSelection()
+        if not self.queue:
+            self.clear_queue()
+            return
+        if removing_current:
+            self.retry_timer.stop()
+            self.player.stop()
+            self.active = False
+            self.set_playing_ui(False)
+            self.set_artwork(None)
+            self.now_song = ""
+            self.current = min(self.current, len(self.queue) - 1)
+            if was_playing:
+                self.play_index(self.current)
+                return
+        self.save_queue()
+        self.refresh()
 
     def clear_queue(self):
         self.retry_timer.stop()

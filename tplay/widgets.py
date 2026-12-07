@@ -226,13 +226,20 @@ def text_button(text, primary=False, name=None):
     return button
 
 
+PLAYING_ROLE = Qt.UserRole + 1
+
+
 class RowDelegate(QtWidgets.QStyledItemDelegate):
-    """Draws the selected (playing) row with a grey band while keeping each cell's own text colour."""
+    """Grey band for the playing row, a lighter one for selected rows; each cell keeps its own text colour."""
 
     def paint(self, painter, option, index):
         opt = QtWidgets.QStyleOptionViewItem(option)
-        if opt.state & QtWidgets.QStyle.State_Selected:
+        selected = bool(opt.state & QtWidgets.QStyle.State_Selected)
+        if index.data(PLAYING_ROLE):
             painter.fillRect(opt.rect, QtGui.QColor(ROW_ON))
+        elif selected:
+            painter.fillRect(opt.rect, QtGui.QColor("#2b2b2f"))
+        if selected:
             opt.state &= ~QtWidgets.QStyle.State_Selected
         super().paint(painter, opt, index)
 

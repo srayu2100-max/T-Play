@@ -8,6 +8,7 @@ Created by Max (Aitthiphol Kamolsatian).
 
 - Plays MP3, AAC/M4A, FLAC, WAV, OGG, Opus, WMA, MP4, MKV and other common formats, and web streams.
 - Adds songs from files, folders, links, and M3U / M3U8 / PLS / XSPF playlists, local or on the web.
+- Removes songs or links from the queue: select them and press Delete (or Backspace), click **Remove**, or right-click → **Remove from queue**. Saves the queue as named playlists.
 - Saves linked songs to disk before they are needed, so playback continues without internet. The cache has a size limit and removes the least recently played songs first.
 - Skips songs that fail, and switches to a fallback folder if nothing in the queue can play.
 - Plays internet radio and background-music streams (Shoutcast / Icecast), shows the station name and the song now playing, and reconnects on its own if a stream drops (after 3 s, then 6, 12, … up to every 60 s). A dropped stream reconnects to the same stream, so each zone keeps its own music.

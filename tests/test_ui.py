@@ -364,3 +364,42 @@ def test_about_and_settings_dialogs_open(window):
     about = AboutDialog(window)
     assert any("Aitthiphol Kamolsatian" in w.text() for w in about.findChildren(QtWidgets.QLabel))
     about.close()
+
+
+def test_remove_songs_and_links_from_the_queue(window):
+    window.play_index(1)                                   # playing b
+    window.remove_tracks([0])                              # remove a song before it
+    assert [t.title for t in window.queue] == ["b", "c"] and window.current == 0
+    assert window.player.played[-1].endswith("b.mp3")      # b keeps playing
+    window.table.selectRow(0)
+    window.remove_selected()                               # remove the playing one: moves on to c
+    assert [t.title for t in window.queue] == ["c"] and window.player.played[-1].endswith("c.mp3")
+    assert window.now_title.text() == "c"
+    window.remove_tracks([0])                              # remove the last one
+    assert window.queue == [] and not window.active
+    assert Settings(window.settings.directory)["queue"] == []
+
+
+def test_delete_key_and_selection_do_not_change_what_plays(window):
+    window.play_index(0)
+    window.table.selectRow(2)
+    from tplay.widgets import PLAYING_ROLE
+    assert window.table.item(0, 1).data(PLAYING_ROLE) and not window.table.item(2, 1).data(PLAYING_ROLE)
+    assert window.remove_button.isEnabled()
+    window.show()
+    window.table.setFocus()
+    from PySide6 import QtCore, QtTest
+    QtTest.QTest.keyClick(window.table, QtCore.Qt.Key_Delete)
+    window.hide()
+    assert [t.title for t in window.queue] == ["a", "b"] and window.current == 0
+    assert not window.remove_button.isEnabled()
+
+
+def test_dropped_stream_link_can_be_removed_while_reconnecting(radio):
+    radio.play_index(0)
+    radio.player.state = "failed"
+    radio.tick()
+    assert radio.retry_timer.isActive()
+    radio.remove_tracks([0])                               # the dead link is gone; the other stream plays
+    assert not radio.retry_timer.isActive() or radio.current == 0
+    assert len(radio.queue) == 1 and radio.player.played[-1].endswith("rpvpoo?mp=/stream")
