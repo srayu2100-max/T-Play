@@ -121,6 +121,7 @@ class Signals(QtCore.QObject):
     update_found = QtCore.Signal(object, str, bool)   # Update or None, error, asked by the user
     update_ready = QtCore.Signal(str, str)            # downloaded file, error
     update_progress = QtCore.Signal(int, float, float)  # percent (-1: size unknown), bytes done, bytes in all
+    update_status = QtCore.Signal(str)                # "Connection lost… trying again" while downloading
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -139,6 +140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signals.update_found.connect(self.on_update_found)
         self.signals.update_ready.connect(self.on_update_ready)
         self.signals.update_progress.connect(self.on_update_progress)
+        self.signals.update_status.connect(lambda text: self.update_text.setText(text))
         self.pending_update = None
         self.updating = False
         self.downloader = Downloader(self.cache, self.signals.progress.emit, self.signals.downloaded.emit)
@@ -2197,7 +2199,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         def work():
             try:
-                self.signals.update_ready.emit(updater.download(update, folder, progress), "")
+                self.signals.update_ready.emit(updater.download(update, folder, progress,
+                                                                status=self.signals.update_status.emit), "")
             except Exception as error:
                 self.signals.update_ready.emit("", str(error) or "The download failed.")
         threading.Thread(target=work, daemon=True).start()
@@ -2216,6 +2219,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_update_ready(self, path, error):
         self.update_progress.hide()
         if error:
+            from . import applog
+            applog.write("update download failed: %s" % error)
             self.updating = False
             self.update_action.setEnabled(True)
             self.update_text.setText("The update could not be downloaded: %s" % error)

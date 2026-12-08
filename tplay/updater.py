@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -162,35 +163,96 @@ def check(release=None, platform=None, kind=None):
     return None
 
 
-def download(update, folder, progress=None, timeout=60):
+def download(update, folder, progress=None, timeout=30, attempts=10, status=None, wait=None):
     """Download the update into folder and return the file's path. Checks size and SHA-256.
-    progress(percent, bytes done, bytes in all) is called as it goes (percent is -1 when the size is unknown)."""
+
+    Made for an unstable internet (owner, 8 Dec 2026: "after I click it shows cannot download"): when the
+    connection drops or stalls, it waits a little and carries on from where it stopped (the part already
+    downloaded is kept, also for the next try), up to attempts times.
+    progress(percent, bytes done, bytes in all) is called as it goes (percent is -1 when the size is unknown);
+    status(text) says when it is trying again."""
+    import time
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, update.name)
     part = path + ".part"
+    wait = wait or time.sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            _download_once(update, part, progress, timeout)
+            break
+        except ValueError:
+            if os.path.exists(part):
+                os.remove(part)                    # wrong file: never carry on from it
+            raise
+        except Exception as error:                 # dropped, stalled, refused: try again from where it stopped
+            if attempt == attempts:
+                raise OSError("The internet connection kept dropping (%s). What was downloaded is kept: "
+                              "try again to carry on." % (error,)) from error
+            pause = min(30, 2 * attempt)
+            if status:
+                status("Connection lost (%s). Trying again in %d s (%d of %d)…" % (_short(error), pause, attempt,
+                                                                                   attempts - 1))
+            wait(pause)
     sha = hashlib.sha256()
-    done = 0
+    with open(part, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            sha.update(chunk)
+    done = os.path.getsize(part)
+    if update.size and done != update.size:
+        os.remove(part)
+        raise ValueError("The update download was incomplete.")
+    if update.digest.startswith("sha256:") and sha.hexdigest() != update.digest.split(":", 1)[1].lower():
+        os.remove(part)
+        raise ValueError("The update file does not match its published fingerprint.")
+    os.replace(part, path)
+    return path
+
+
+def _short(error):
+    text = str(error) or type(error).__name__
+    return text if len(text) < 80 else text[:77] + "..."
+
+
+def _download_once(update, part, progress, timeout):
+    """Fetch what is missing of part (all of it, or from where an earlier try stopped)."""
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    if update.size and have >= update.size:
+        return
+    if not _trusted(update.url):
+        raise ValueError("Refusing to update from an unexpected address: %s" % update.url)
+    headers = {"User-Agent": USER_AGENT}
+    if have:
+        headers["Range"] = "bytes=%d-" % have
+    request = urllib.request.Request(update.url, headers=headers)
     try:
-        with _open(update.url, timeout) as response, open(part, "wb") as out:
+        response = urllib.request.urlopen(request, timeout=timeout, context=ssl_context())
+    except urllib.error.HTTPError as error:
+        if error.code == 416:                     # nothing more to fetch: the file is shorter than announced
+            raise ValueError("The update download was incomplete.") from error
+        raise
+    with response:
+        if not _trusted(response.geturl()):
+            raise ValueError("Update download was redirected to an unexpected address.")
+        if have and response.status != 206:      # the server sends it all again: start the file again
+            have = 0
+        try:
+            sent = int(response.headers.get("Content-Length") or -1) + have
+        except ValueError:
+            sent = -1
+        done = have
+        with open(part, "ab" if have else "wb") as out:
             while True:
                 chunk = response.read(256 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
-                sha.update(chunk)
                 done += len(chunk)
                 if progress:
                     progress(min(100, done * 100 // update.size) if update.size else -1, done, update.size or 0)
-        if update.size and done != update.size:
+    if update.size and done < update.size:
+        if done == sent:                          # all the server has, and it is too short: not a drop
             raise ValueError("The update download was incomplete.")
-        if update.digest.startswith("sha256:") and sha.hexdigest() != update.digest.split(":", 1)[1].lower():
-            raise ValueError("The update file does not match its published fingerprint.")
-        os.replace(part, path)
-    except BaseException:
-        if os.path.exists(part):
-            os.remove(part)
-        raise
-    return path
+        raise OSError("the connection closed early")
 
 
 # ---- installing ---------------------------------------------------------------

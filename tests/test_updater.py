@@ -160,3 +160,60 @@ def test_appimage_helper_replaces_the_file(tmp_path):
     out = subprocess.run(["/bin/sh", str(helper), "999999", str(new), str(target), "0"], capture_output=True,
                          text=True, timeout=30).stdout
     assert "installed" in out and target.read_bytes() == b"new" and os.access(str(target), os.X_OK)
+
+
+def test_a_download_carries_on_after_the_connection_drops(tmp_path):
+    """Owner, 8 Dec 2026, on a venue's unstable internet: "after I click it shows cannot download"."""
+    data = os.urandom(3 * 256 * 1024 + 1000)
+    requests = []
+
+    class Flaky(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            start = 0
+            if self.headers.get("Range"):
+                start = int(self.headers["Range"].split("=")[1].rstrip("-"))
+            requests.append(start)
+            body = data[start:]
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if len(requests) <= 2:                       # the first two tries drop part-way
+                self.wfile.write(body[:300 * 1024])
+                self.wfile.flush()
+                self.connection.close()
+                return
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Flaky)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d/T-Play-Windows-Setup.exe" % server.server_address[1]
+        update = updater.Update("9.9.9", url, "T-Play-Windows-Setup.exe", len(data),
+                                "sha256:" + hashlib.sha256(data).hexdigest(), url)
+        said, seen = [], []
+        path = updater.download(update, str(tmp_path / "dl"), progress=lambda p, d, t: seen.append(p),
+                                status=said.append, wait=lambda _s: None)
+        assert open(path, "rb").read() == data
+        assert requests[0] == 0 and requests[1] > 0 and requests[2] > requests[1]   # carried on each time
+        assert len(said) == 2 and "Trying again" in said[0] and seen[-1] == 100
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_download_that_keeps_failing_says_so_and_keeps_what_it_has(tmp_path):
+    def refuse(*_a, **_k):
+        raise OSError("timed out")
+    import urllib.request
+    url = "https://github.com/x/releases/download/v9/T-Play-Windows-Setup.exe"
+    update = updater.Update("9.9.9", url, "T-Play-Windows-Setup.exe", 10, "", url)
+    original = urllib.request.urlopen
+    urllib.request.urlopen = refuse
+    try:
+        with pytest.raises(OSError, match="kept dropping"):
+            updater.download(update, str(tmp_path / "dl"), attempts=3, wait=lambda _s: None)
+    finally:
+        urllib.request.urlopen = original
