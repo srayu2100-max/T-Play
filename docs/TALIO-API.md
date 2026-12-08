@@ -175,12 +175,14 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 | `stream_backup_on` | true/false: record live streams and play the recording when the internet drops (only where the licence allows it) |
 | `stream_backup_minutes` | 60–1440 minutes kept (700 by default) |
 | `stream_delay_on` | true/false: delay mode, the live stream played a few minutes behind from the recording (needs `stream_backup_on`) |
-| `stream_delay_minutes` | 2–30 minutes behind (3 by default) |
+| `stream_delay_minutes` | 2–120 minutes behind (3 by default) |
+| `stream_quality` | "best", "auto" or "low" |
+| `stream_low_links` | {stream link: its low-data link}, http(s) only |
 
 New commands: `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
 
 The `status` each zone reports now also holds `shuffle`, `repeat`, `queue` (up to 300 songs: title, artist, live),
 `queue_size`, `current`, `outputs` (`[id, name]` of each sound output), `remote` (`on`, `pins`, `link`),
 `email_ready`, `start_at_login`, `delay` (`on`, `playing`, `minutes`), `settings_file`, `log` (the last lines of t-play.log), `backup` (`on`, `state`: off / recording / offline / unsupported, `playing`,
-`saved_minutes`), and `settings`: the current value on the computer of every key Talio can set (the
+`saved_minutes`, `kbps`, `drops_hour`, `drops_today`, `low_data`), `recording_line` (the status line shown in the app), and `settings`: the current value on the computer of every key Talio can set (the
 playlists are left out when they are very large).

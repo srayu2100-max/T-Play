@@ -833,6 +833,29 @@ class MainWindow(QtWidgets.QMainWindow):
                 table.setItem(row, 0, self._cell(name, TEXT, bold=True))
                 table.setItem(row, 1, self._cell(str(counts[name]), MUTED))
 
+    def recording_line(self):
+        """What the recording does now, in a line (owner, 8 Dec 2026: "show recording status"), or ""."""
+        from . import streambackup
+        if not self.settings["stream_backup_on"] or not hasattr(self, "recorder") or not self.recorder.url:
+            return ""
+        info = self.recorder.info()
+        ready = streambackup.saved_seconds(self.backup_folder(), self.recorder.url) // 60
+        quality = ("%d kbit/s" % info["kbps"] if info["kbps"] else "starting") + (" (low-data link)" if info["link"] != self.recorder.url else "")
+        drops = ", %d drops in the last hour" % info["drops_hour"] if info["drops_hour"] else ""
+        if info["state"] == "unsupported":
+            return "This stream cannot be recorded"
+        if info["state"] != "recording":
+            where = ("playing %d min behind from the recording" % self.settings["stream_delay_minutes"]) if self.on_delay \
+                else "reconnecting"
+            return "Internet down: %s · %d min recorded%s" % (where, ready, drops)
+        if self.on_delay:
+            return "Delay mode · %d min behind live · recording %s · %d min recorded%s" % (
+                self.settings["stream_delay_minutes"], quality or "", ready, drops)
+        if self.settings["stream_delay_on"]:
+            return "Live · recording %s · %d of %d min ready for delay mode%s" % (
+                quality or "", min(ready, self.settings["stream_delay_minutes"]), self.settings["stream_delay_minutes"], drops)
+        return "Live · recording %s · %d min recorded%s" % (quality or "", ready, drops)
+
     def update_buffer_line(self):
         """The line under the seek bar: download / stream buffer, as in the design."""
         if self.retry_timer.isActive():
@@ -844,6 +867,9 @@ class MainWindow(QtWidgets.QMainWindow):
         elif self.is_live(track):
             buffered = self.player.buffer_percent() if self.active else 0
             text = "Stream buffer %d%%" % buffered if self.active else "Live stream"
+            line = self.recording_line()
+            if line:
+                text, buffered = line, 100 if self.on_delay else buffered
         elif is_downloadable(track):
             if self.cache.has(track.source):
                 buffered, text = 100, "Download buffer 100% · saved for offline"
@@ -1176,6 +1202,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 source = self.delay_url(track.source)
                 self.on_delay = True
                 self.played_source = source
+            elif self.is_live(track):
+                source = self.stream_link(track.source)
+                self.played_source = source
             self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
         self.update_recording()
         if self.active:
@@ -1338,12 +1367,58 @@ class MainWindow(QtWidgets.QMainWindow):
             track = queue[current] if queue and 0 <= current < len(queue) else None
         live = track is not None and self.is_live(track) and (self.active or self.retry_timer.isActive() or self.on_backup)
         if self.settings["stream_backup_on"] and live:
-            self.recorder.record(track.source, self.settings["stream_backup_minutes"] / 60)
+            keep = max(self.settings["stream_backup_minutes"], self.settings["stream_delay_minutes"] + 10
+                       if self.settings["stream_delay_on"] else 0)       # never fewer minutes than delay mode needs
+            self.recorder.record(track.source, keep / 60, self.stream_link(track.source))
         else:
             self.recorder.stop()
 
     def backup_folder(self):
         return os.path.join(self.settings.directory, "stream-backup")
+
+    # ---- stream quality: the stream's own link, or its low-data link --------------------------------------------
+
+    def live_streams(self):
+        """[(link, name)] of the live streams in the queue and the playlists, for the quality settings."""
+        found = {}
+        tracks = list(self.backup_of[0] if self.on_backup and self.backup_of else self.queue)
+        for items in (self.settings["playlists"] or {}).values():
+            tracks += [t for t in (track_from(item) for item in items or []) if t]
+        for track in tracks:
+            if self.is_live(track) and track.source not in found:
+                found[track.source] = track.title or track.source
+        return list(found.items())[:12]
+
+    def stream_link(self, url):
+        """The link to use for a live stream, by the quality chosen. Auto uses the low-data link for an hour after
+        the connection dropped 3 times in 10 minutes, then tries the best quality again."""
+        low = (self.settings["stream_low_links"] or {}).get(url, "")
+        quality = self.settings["stream_quality"]
+        if not low or quality == "best":
+            return url
+        if quality == "low":
+            return low
+        return low if time.time() < getattr(self, "low_until", 0) else url
+
+    def check_quality(self):
+        """Auto quality: step down to the low-data link when the connection keeps dropping."""
+        if self.settings["stream_quality"] != "auto" or not self.queue or not hasattr(self, "recorder"):
+            return
+        queue, current = self.backup_of if self.on_backup and self.backup_of else (self.queue, self.current)
+        if not queue or not 0 <= current < len(queue):
+            return
+        track = queue[current]
+        if not self.is_live(track) or not (self.settings["stream_low_links"] or {}).get(track.source):
+            return
+        if time.time() >= getattr(self, "low_until", 0) and self.recorder.drops_since(600) >= 3:
+            from . import applog
+            self.low_until = time.time() + 3600
+            applog.write("Auto quality: the connection dropped %d times in 10 minutes; low-data link for an hour"
+                         % self.recorder.drops_since(600))
+            self.statusBar().showMessage("The internet keeps dropping: the stream now uses its low-data link.", 15000)
+            self.update_recording()
+            if self.active and not self.on_delay and not self.on_backup:
+                self.play_index(self.current, reason="lower quality")
 
     def open_backup_piece(self, source):
         from . import streambackup
@@ -1426,6 +1501,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def check_delay(self):
         """Every half minute: a live stream played directly moves to delay mode as soon as enough is recorded."""
+        self.check_quality()
         if self.on_delay or self.on_backup or not self.active or not self.queue or not self.settings["stream_delay_on"]:
             return
         track = self.queue[self.current]
@@ -2007,8 +2083,12 @@ class MainWindow(QtWidgets.QMainWindow):
         from . import streambackup
         live_url = self.recorder.url
         status["delay"] = {"on": bool(s["stream_delay_on"]), "playing": self.on_delay, "minutes": s["stream_delay_minutes"]}
+        info = self.recorder.info()
         status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
-                            "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0}
+                            "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0,
+                            "kbps": info["kbps"], "drops_hour": info["drops_hour"], "drops_today": info["drops_today"],
+                            "low_data": bool(live_url and info["link"] and info["link"] != live_url)}
+        status["recording_line"] = self.recording_line()
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -2511,10 +2591,22 @@ class SettingsDialog(QtWidgets.QDialog):
         self.backup_hours.setSuffix(" minutes")
         self.backup_hours.setValue(settings["stream_backup_minutes"])
         self.backup_hours.setFixedWidth(130)
+        self.quality = QtWidgets.QComboBox()
+        for key, text in (("best", "Best: the stream's own link"), ("auto", "Auto: low-data link when the internet keeps dropping"),
+                          ("low", "Save data: always the low-data link")):
+            self.quality.addItem(text, key)
+        self.quality.setCurrentIndex(max(0, self.quality.findData(settings["stream_quality"])))
+        self.low_links = {}
+        streams = parent.live_streams() if parent is not None and hasattr(parent, "live_streams") else []
+        for url, name in streams:
+            field = QtWidgets.QLineEdit((settings["stream_low_links"] or {}).get(url, ""))
+            field.setPlaceholderText("Low-data link of %s (optional), e.g. its 64 kbit/s link" % name)
+            field.setAccessibleName("Low-data link of %s" % name)
+            self.low_links[url] = field
         self.delay_on = QtWidgets.QCheckBox()
         self.delay_on.setChecked(settings["stream_delay_on"])
         self.delay_minutes = QtWidgets.QSpinBox()
-        self.delay_minutes.setRange(2, 30)
+        self.delay_minutes.setRange(2, 120)
         self.delay_minutes.setSuffix(" minutes behind")
         self.delay_minutes.setValue(settings["stream_delay_minutes"])
         self.delay_minutes.setFixedWidth(170)
@@ -2700,7 +2792,13 @@ class SettingsDialog(QtWidgets.QDialog):
                              row("Delay mode: play the stream a few minutes behind live, from the recording",
                                  self.delay_on, note="For an unstable internet: drops shorter than the delay are "
                                  "never heard, and longer ones carry on from the recording. Needs the recording on."),
-                             row("Play it", self.delay_minutes),
+                             row("Play it", self.delay_minutes, note="60 minutes behind: the internet can be down for "
+                                 "an hour without a gap. Until that much is recorded, the stream plays live."),
+                             label("STREAM QUALITY", "section"),
+                             row("Quality", self.quality, note="Many stations offer the same stream at a lower quality "
+                                 "(for example 64 instead of 128 kbit/s): it needs less internet and drops less. Paste "
+                                 "that link below; use one of the same kind (MP3 or AAC) as the stream's own link."),
+                             *[row(name, self.low_links[url]) for url, name in streams],
                              spacing=0)
         phone = vbox(label("PHONE REMOTE", "section"),
                      row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
@@ -2962,6 +3060,15 @@ class SettingsDialog(QtWidgets.QDialog):
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
         s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["stream_delay_on"], s["stream_delay_minutes"] = self.delay_on.isChecked(), self.delay_minutes.value()
+        s["stream_quality"] = self.quality.currentData()
+        links = dict(s["stream_low_links"] or {})
+        for url, field in self.low_links.items():
+            text = field.text().strip()
+            if text.startswith(("http://", "https://")):
+                links[url] = text
+            else:
+                links.pop(url, None)
+        s["stream_low_links"] = links
         s["noise_device"] = self.noise_device.currentData() or ""
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:

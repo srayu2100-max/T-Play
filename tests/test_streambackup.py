@@ -258,3 +258,71 @@ def test_without_enough_recording_the_stream_plays_directly(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_an_hour_behind_covers_an_hour_without_internet():
+    now = 1_800_000_000
+    found = [(now - 60 * m, "p%d" % m) for m in range(75, 0, -1)]              # 75 minutes recorded
+    i = sb.DelayServer.start_piece(found, 60, now)
+    assert found[i][0] == now - 3600                                            # starts an hour back
+    from tplay.talio import clean_config
+    assert clean_config({"stream_delay_minutes": 60}) == {"stream_delay_minutes": 60}
+    assert clean_config({"stream_delay_minutes": 121}) == {}
+
+
+# ---- recording status and stream quality ---------------------------------------------------------------------
+
+def test_quality_picks_the_link_and_auto_steps_down_when_the_internet_keeps_dropping(qapp, tmp_path):
+    win = make_window(tmp_path, "Pool")
+    try:
+        url, low = "http://radio.example/128", "http://radio.example/64"
+        win.settings.update({"stream_backup_on": True, "stream_low_links": {url: low}})
+        assert win.stream_link(url) == url                                   # Best by default
+        win.settings["stream_quality"] = "low"
+        assert win.stream_link(url) == low
+        assert win.stream_link("http://other.example/s") == "http://other.example/s"   # no low link: its own
+        win.settings["stream_quality"] = "auto"
+        assert win.stream_link(url) == url
+        win.queue, win.current = [Track(url, "Pool radio")], 0
+        win.play_index(0)
+        assert win.player.played[-1] == url and win.recorder.link == url
+        win.recorder.drops = [time.time() - 30 * i for i in range(3)]       # 3 drops in 10 minutes
+        win.check_quality()
+        assert win.stream_link(url) == low and win.recorder.link == low and win.player.played[-1] == low
+        assert win.recorder.url == url              # its minutes still go with the stream, so delay mode carries on
+        assert win.talio_status()["backup"]["low_data"] is True
+    finally:
+        win.recorder.stop()
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_the_recording_status_says_what_happens(qapp, tmp_path):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        url = "http://radio.example/stream"
+        win.settings.update({"stream_backup_on": True, "stream_delay_on": True, "stream_delay_minutes": 60})
+        now = int(time.time())
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in (3, 2, 1)])
+        win.queue, win.current = [Track(url, "Lobby radio")], 0
+        win.play_index(0)                                         # 3 of 60 minutes: plays live meanwhile
+        win.recorder.state, win.recorder.kbps = "recording", 128
+        assert win.recording_line() == "Live · recording 128 kbit/s · 3 of 60 min ready for delay mode"
+        win.recorder.drops = [time.time() - 100]
+        win.recorder.state = "offline"
+        assert win.recording_line() == "Internet down: reconnecting · 3 min recorded, 1 drops in the last hour"
+        assert win.talio_status()["recording_line"].startswith("Internet down")
+    finally:
+        win.recorder.stop()
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_talio_can_set_the_quality_but_only_with_real_links():
+    from tplay.talio import clean_config
+    assert clean_config({"stream_quality": "auto"}) == {"stream_quality": "auto"}
+    assert clean_config({"stream_quality": "ultra"}) == {}
+    cleaned = clean_config({"stream_low_links": {"http://a/128": " http://a/64 ", "http://b": "file:///etc/x"}})
+    assert cleaned == {"stream_low_links": {"http://a/128": "http://a/64"}}

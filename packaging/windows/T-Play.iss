@@ -29,6 +29,10 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
+; Already installed: no folder or start-menu questions, the same place is used (owner, 8 Dec 2026).
+DisableDirPage=auto
+DisableReadyPage=yes
+UsePreviousAppDir=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -50,6 +54,40 @@ Filename: "{app}\T-Play.exe"; Description: "{cm:LaunchProgram,T-Play}"; Flags: n
 Filename: "{app}\T-Play.exe"; Parameters: "--autoplay"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
 
 [Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C5E2F4A-6B1D-4C3E-9A7F-2D4B6E8F1A3C}_is1';
+
+// The T-Play version already on this computer, or '' (installed for this user or for all users).
+function InstalledVersion: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', Result) then
+    if not RegQueryStringValue(HKLM, UninstallKey, 'DisplayVersion', Result) then
+      Result := '';
+end;
+
+// When T-Play is already installed, ask to update it (owner, 8 Dec 2026: "if the app already install asking
+// for the update"). Settings, playlists, schedule and recordings are kept: they are not in the program folder.
+function InitializeSetup: Boolean;
+var
+  Installed, Question: String;
+begin
+  Result := True;
+  if WizardSilent then
+    exit;                                  // automatic updates from T-Play itself ask nothing
+  Installed := InstalledVersion;
+  if Installed = '' then
+    exit;
+  if Installed = '{#MyAppVersion}' then
+    Question := 'T-Play {#MyAppVersion} is already installed on this computer.' + #13#10#13#10 +
+                'Install it again (repair)? Your settings, music and schedule are kept.'
+  else
+    Question := 'T-Play ' + Installed + ' is installed on this computer.' + #13#10#13#10 +
+                'Update it to T-Play {#MyAppVersion}? T-Play closes for a moment and starts again; ' +
+                'your settings, music and schedule are kept.';
+  Result := MsgBox(Question, mbConfirmation, MB_YESNO) = IDYES;
+end;
+
 function ShouldRelaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');

@@ -200,26 +200,40 @@ class Recorder(QtCore.QObject):
         self._stop = threading.Event()
         self._thread = None
         self.connected_since = 0.0
+        self.link = ""              # the link recorded: the stream's own, or its low-data link
+        self.kbps = 0               # the quality coming in (kbit/s), from the station or measured
+        self.drops = []             # when the connection dropped (times), for the status and Auto quality
 
-    def record(self, url, keep_hours=10):
-        """Record url (or stop, for ""). Recording the same url again changes nothing."""
+    def record(self, url, keep_hours=10, link=None):
+        """Record the stream url (or stop, for ""), from link if given (a lower-quality link of the same stream:
+        its minutes go with the stream's own, so delay mode carries on). The same again changes nothing."""
         self.keep_hours = keep_hours
-        if url == self.url and self._thread and self._thread.is_alive():
+        link = link or url
+        if url == self.url and link == self.link and self._thread and self._thread.is_alive():
             return
         self.stop()
-        self.url = url or ""
+        self.url, self.link = url or "", link or ""
         if not self.url:
             return
-        if not can_record(self.url):
+        if not can_record(self.link):
             self._set("unsupported")
             return
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(self.url, self._stop), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(self.url, self._stop, self.link), daemon=True)
         self._thread.start()
+
+    def drops_since(self, seconds):
+        limit = time.time() - seconds
+        return sum(1 for t in self.drops if t >= limit)
+
+    def info(self):
+        """For the status line and Talio."""
+        return {"state": self.state, "kbps": self.kbps, "station": self.station, "link": self.link,
+                "drops_hour": self.drops_since(3600), "drops_today": self.drops_since(86400)}
 
     def stop(self):
         self._stop.set()
-        self.url = ""
+        self.url = self.link = ""
         self._set("off")
 
     def _set(self, state):
@@ -227,17 +241,19 @@ class Recorder(QtCore.QObject):
             self.state = state
             self.changed.emit(state)
 
-    def _run(self, url, stop):
+    def _run(self, url, stop, link=None):
         key = computer_key(self.base)
         folder = stream_folder(self.base, url)
         os.makedirs(folder, exist_ok=True)
         wait = 5
         while not stop.is_set():
             try:
-                self._record_once(url, key, folder, stop)
+                self._record_once(link or url, key, folder, stop)
                 wait = 5
             except Exception:
                 pass
+            if not stop.is_set() and self.state == "recording":
+                self.drops = [t for t in self.drops if t >= time.time() - 86400] + [time.time()]
             if stop.is_set():
                 break
             self._set("offline")
@@ -271,6 +287,10 @@ class Recorder(QtCore.QObject):
             if not 0 < interval <= MAX_META_INTERVAL:
                 interval = 0
             self.station = (response.getheader("icy-name") or "").strip()
+            try:
+                self.kbps = int((response.getheader("icy-br") or "0").split(",")[0])
+            except ValueError:
+                self.kbps = 0
             self._set("recording")
             self.connected_since = time.time()
             audio, songs, start = bytearray(), [], time.time()
@@ -311,6 +331,9 @@ class Recorder(QtCore.QObject):
                     self._audio, self._songs, self._piece_start = audio, songs, start
 
     def _save(self, key, folder, url, mime, start, songs, audio):
+        seconds = max(1, time.time() - start)
+        if not self.kbps or self.kbps > 1000:
+            self.kbps = round(len(audio) * 8 / 1000 / seconds)         # measured when the station does not say
         header = {"url": url, "station": self.station, "mime": mime, "start": int(start),
                   "seconds": max(1, round(time.time() - start)), "songs": songs}
         path = os.path.join(folder, "%d%s" % (int(start), SUFFIX))
