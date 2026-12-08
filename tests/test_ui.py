@@ -607,3 +607,42 @@ def test_running_copies_answer_show_and_quit_messages(tmp_path):
     finally:
         if other.poll() is None:
             other.kill()
+
+
+def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
+    """Owner, 8 Dec 2026: after clicking Update now there needs to be a download progress bar."""
+    import threading
+    import time
+    from tplay import updater
+    w = window
+    size = 48 * 1024 * 1024
+    upd = updater.Update("9.9.9", "https://github.com/x", "T-Play-Windows-Setup.exe", size, "", "https://github.com/x")
+    go = threading.Event()
+
+    def slow_download(update, folder, progress=None):
+        for pct in (0, 25, 50):
+            progress(pct, size * pct // 100, size)
+        go.wait(5)
+        return str(tmp_path / update.name)
+    monkeypatch.setattr(updater, "download", slow_download)
+    monkeypatch.setattr(updater, "install_kind", lambda *a, **k: "inno")
+    monkeypatch.setattr(updater, "install", lambda *a, **k: None)
+    monkeypatch.setattr(w, "quit", lambda: None)
+    w.on_update_found(upd, "", True)
+    w.update_action.click()
+    for _ in range(200):
+        QtWidgets.QApplication.processEvents()
+        if w.update_progress.value() == 50:
+            break
+        time.sleep(0.01)
+    assert w.update_progress.isVisibleTo(w.update_bar) and w.update_progress.value() == 50
+    assert "50% (24.0 of 48.0 MB)" in w.update_text.text()
+    w.on_update_progress(-1, 3 * 1024 * 1024, 0)                 # a server that does not say the size
+    assert w.update_progress.maximum() == 0 and "3.0 MB" in w.update_text.text()
+    go.set()
+    for _ in range(200):
+        QtWidgets.QApplication.processEvents()
+        if not w.update_progress.isVisibleTo(w.update_bar):
+            break
+        time.sleep(0.01)
+    assert not w.update_progress.isVisibleTo(w.update_bar)        # downloaded: on to installing

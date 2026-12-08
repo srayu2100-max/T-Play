@@ -163,7 +163,8 @@ def check(release=None, platform=None, kind=None):
 
 
 def download(update, folder, progress=None, timeout=60):
-    """Download the update into folder and return the file's path. Checks size and SHA-256."""
+    """Download the update into folder and return the file's path. Checks size and SHA-256.
+    progress(percent, bytes done, bytes in all) is called as it goes (percent is -1 when the size is unknown)."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, update.name)
     part = path + ".part"
@@ -178,8 +179,8 @@ def download(update, folder, progress=None, timeout=60):
                 out.write(chunk)
                 sha.update(chunk)
                 done += len(chunk)
-                if progress and update.size:
-                    progress(min(100, done * 100 // update.size))
+                if progress:
+                    progress(min(100, done * 100 // update.size) if update.size else -1, done, update.size or 0)
         if update.size and done != update.size:
             raise ValueError("The update download was incomplete.")
         if update.digest.startswith("sha256:") and sha.hexdigest() != update.digest.split(":", 1)[1].lower():

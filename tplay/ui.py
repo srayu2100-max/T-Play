@@ -120,6 +120,7 @@ class Signals(QtCore.QObject):
     stream_info = QtCore.Signal(str, dict)  # stream link, {station, song}
     update_found = QtCore.Signal(object, str, bool)   # Update or None, error, asked by the user
     update_ready = QtCore.Signal(str, str)            # downloaded file, error
+    update_progress = QtCore.Signal(int, float, float)  # percent (-1: size unknown), bytes done, bytes in all
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -137,6 +138,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signals.stream_info.connect(self.on_stream_info)
         self.signals.update_found.connect(self.on_update_found)
         self.signals.update_ready.connect(self.on_update_ready)
+        self.signals.update_progress.connect(self.on_update_progress)
         self.pending_update = None
         self.updating = False
         self.downloader = Downloader(self.cache, self.signals.progress.emit, self.signals.downloaded.emit)
@@ -265,8 +267,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_action.clicked.connect(self.update_now)
         later = text_button("Later")
         later.clicked.connect(lambda: self.update_bar.hide())
-        self.update_bar = frame("panel", hbox(icon_label("download"), self.update_text, None, later,
-                                              self.update_action, spacing=10, margins=(16, 6, 16, 6)))
+        # The download's progress (owner, 8 Dec 2026: "after clicking download there needs to be a progress bar").
+        self.update_progress = QtWidgets.QProgressBar()
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setTextVisible(False)
+        self.update_progress.setFixedSize(220, 8)
+        self.update_progress.setAccessibleName("Update download")
+        self.update_progress.setStyleSheet("QProgressBar { background: #2a2a2d; border: 0; border-radius: 4px; }"
+                                           "QProgressBar::chunk { background: %s; border-radius: 4px; }" % ACCENT)
+        self.update_progress.hide()
+        self.update_bar = frame("panel", hbox(icon_label("download"), self.update_text, self.update_progress, None,
+                                              later, self.update_action, spacing=10, margins=(16, 6, 16, 6)))
         self.update_bar.setStyleSheet("QFrame#panel { border-radius: 0; border-width: 0 0 1px 0; }")
         self.update_bar.hide()
         outer.addWidget(self.update_bar)
@@ -2172,17 +2183,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self.updating = True
         self.update_action.setEnabled(False)
         self.update_text.setText("Downloading T-Play %s…" % update.version)
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setValue(0)
+        self.update_progress.show()
         self.update_bar.show()
         folder = os.path.join(self.settings.directory, "updates")
+        last = [-2.0]
+
+        def progress(percent, done, total):
+            if percent != last[0] or percent < 0 and done - last[0] > 512 * 1024:      # not on every 256 KB
+                last[0] = percent if percent >= 0 else done
+                self.signals.update_progress.emit(percent, float(done), float(total))
 
         def work():
             try:
-                self.signals.update_ready.emit(updater.download(update, folder), "")
+                self.signals.update_ready.emit(updater.download(update, folder, progress), "")
             except Exception as error:
                 self.signals.update_ready.emit("", str(error) or "The download failed.")
         threading.Thread(target=work, daemon=True).start()
 
+    def on_update_progress(self, percent, done, total):
+        version = self.pending_update.version if self.pending_update else ""
+        mb = 1024 * 1024
+        if percent < 0:                                  # size not known: a moving bar and the MB so far
+            self.update_progress.setRange(0, 0)
+            self.update_text.setText("Downloading T-Play %s… %.1f MB" % (version, done / mb))
+            return
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setValue(percent)
+        self.update_text.setText("Downloading T-Play %s… %d%% (%.1f of %.1f MB)" % (version, percent, done / mb, total / mb))
+
     def on_update_ready(self, path, error):
+        self.update_progress.hide()
         if error:
             self.updating = False
             self.update_action.setEnabled(True)
