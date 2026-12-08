@@ -86,7 +86,8 @@ def test_talio_sets_config_and_runs_commands(qapp, tmp_path):
         assert first["config_version"] == ""
         s = win.settings
         assert "Talio lobby" in s["playlists"] and "bad" not in s["playlists"]
-        assert s["max_volume"] == 70 and s["network_key"] == "TEST-KEY" and s["audio_output"] == ""
+        assert s["max_volume"] == 70 and s["network_key"] == "TEST-KEY"
+        assert s["audio_output"] == "x"                                 # not connected: plays on the default
         assert win.queue[0].source == stream["source"]                 # command ran
         assert win.volume.value() == 70                                 # 90 asked, limit 70
         assert win.talio.timer.interval() == 60000
@@ -200,3 +201,57 @@ def test_tests_never_join_the_real_talio(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_talio_controls_everything_in_the_app_but_not_the_computer(qapp, tmp_path):
+    """Owner, 8 Dec 2026: the web app has full control of the app (not the computer, not its secrets)."""
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Bar")
+    try:
+        win.queue = [talio_track("http://example.com/a.mp3", "Song A"), talio_track("http://example.com/b.mp3", "Song B")]
+        fake.answers.append({
+            "config_version": "v2",
+            "config": {"shuffle": True, "repeat": False, "offline": False, "cache_limit_gb": 20, "download_ahead": 5,
+                       "auto_update": False, "autoplay_on_start": False, "noise_range": 25, "email_on": True,
+                       "email_to": "gm@example.com", "daily_report_on": True, "daily_report_time": "08:30",
+                       "outlet_name": "Pool", "business_name": "Talio Hotel",
+                       # refused: out of range, wrong time, the computer, secrets
+                       "crossfade_s": 99, "download_ahead_x": 1, "start_at_login": True, "staff_pin": "1234",
+                       "smtp_password": "x", "telegram_token": "x", "talio_url": "https://evil.example"},
+            "commands": [{"id": "a", "action": "repeat", "value": True}, {"id": "b", "action": "play_track", "value": 1},
+                         {"id": "c", "action": "play_track", "value": 9}]})
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        win.talio.restart()
+        win.talio.sync_now()
+        assert wait(lambda: win.settings["talio_config_version"] == "v2")
+        s = win.settings
+        assert s["shuffle"] and s["repeat"] and not s["offline"] and s["cache_limit_gb"] == 20
+        assert s["download_ahead"] == 5 and not s["auto_update"] and s["noise_range"] == 25
+        assert s["email_to"] == "gm@example.com" and s["daily_report_time"] == "08:30" and s["outlet_name"] == "Pool"
+        assert win.cache.limit_bytes == 20 * 1024 ** 3                 # settings take effect, not only saved
+        assert win.shuffle_button.isChecked() and win.repeat_button.isChecked()
+        assert s["crossfade_s"] != 99 and not s["start_at_login"] and s["staff_pin"] == ""
+        assert s["smtp_password"] == "" and s["telegram_token"] == "" and s["talio_url"] == fake.url
+        assert win.current == 1                                         # play_track 1 ran
+        win.talio.sync_now()
+        assert wait(lambda: len(fake.received) == 2)
+        results = {r["id"]: r for r in fake.received[1]["results"]}
+        assert results["a"]["ok"] and results["b"]["ok"] and not results["c"]["ok"]
+        status = fake.received[1]["status"]
+        assert [q["title"] for q in status["queue"]] == ["Song A", "Song B"] and status["current"] == 1
+        assert status["shuffle"] is True and status["repeat"] is True and isinstance(status["outputs"], list)
+        reported = status["settings"]
+        assert reported["email_to"] == "gm@example.com" and reported["cache_limit_gb"] == 20
+        assert "staff_pin" not in reported and "smtp_password" not in reported and "talio_token" not in reported
+    finally:
+        win.quitting = True
+        win.talio.timer.stop()
+        if win.control:
+            win.control.close()
+        win.close()
+        fake.close()
+
+
+def talio_track(source, title):
+    from tplay.ui import Track
+    return Track(source, title)

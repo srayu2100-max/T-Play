@@ -26,11 +26,38 @@ DEFAULT_URL = "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay
 OLD_DEFAULT_URL = "https://talioenterprisesuite.cloud/api/tplay/v1"   # never existed; saved by copies set up before 8 Dec 2026
 POLL_SECONDS = 30
 # Settings Talio may set. Anything else in "config" is ignored.
+# Everything the app's own windows can set, the Talio web app can set too (owner, 8 Dec 2026: "web app full control
+# on the local app"), except what belongs to the computer or is a secret: start at login, phone-remote PINs, mail
+# password, LINE/Telegram tokens and the Talio key stay set on the computer only.
 CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "closed_mode", "fallback_folder",
                "max_volume", "volume", "crossfade_s", "level_loudness", "announce_duck", "outlet_name",
-               "business_type", "business_name", "zone_alerts", "play_log", "announcements")
+               "business_type", "business_name", "zone_alerts", "play_log", "announcements",
+               "offline", "cache_limit_gb", "download_ahead", "repeat", "shuffle", "auto_update", "autoplay_on_start",
+               "noise_on", "noise_range", "remote_on", "email_on", "email_to", "daily_report_on", "daily_report_time",
+               "audio_output", "audio_output_name")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
-            "check_update", "backup_now", "announce")
+            "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track")
+MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
+RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
+          "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40)}
+
+
+def clean_config(values):
+    """Settings from Talio, kept only when they make sense: numbers within their range, a time as HH:MM."""
+    import re
+    out = {}
+    for key, value in dict(values or {}).items():
+        if key in RANGES:
+            low, high = RANGES[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                continue
+        if key == "daily_report_time" and not (isinstance(value, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value)):
+            continue
+        if key in ("email_to", "outlet_name", "business_name", "fallback_folder", "audio_output", "audio_output_name") \
+                and isinstance(value, str) and len(value) > 500:
+            continue
+        out[key] = value
+    return out
 
 
 def secure(url):
@@ -127,7 +154,7 @@ class Connection(QtCore.QObject):
 
     def body(self, event="running"):
         w = self.window
-        return {"event": event, "device": device_info(w.settings, w.zone), "status": w.control_status(),
+        return {"event": event, "device": device_info(w.settings, w.zone), "status": w.talio_status(),
                 "plays": list(self.plays),
                 "alerts": w.zones_page.current_alerts() if hasattr(w, "zones_page") else [],
                 "results": list(self.results), "config_version": w.settings["talio_config_version"]}

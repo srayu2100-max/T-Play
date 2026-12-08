@@ -1483,13 +1483,19 @@ class MainWindow(QtWidgets.QMainWindow):
         if dialog.exec() == QtWidgets.QDialog.Accepted:
             if getattr(dialog, "imported", False):
                 self.apply_import()
+            self.settings_changed()
+
+    def settings_changed(self, talio=True):
+        """Settings were changed (in Settings, or from the Talio web app): make every part follow them."""
+        if True:
             self.apply_output()
             self.apply_limits()
             if self.active and self.played_source:
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
             self.restart_noise()
-            self.talio.restart()
+            if talio:
+                self.talio.restart()
             self.zones_page.update_watch()
             self.zones_page.refresh()
             self.cache.limit_bytes = self.settings["cache_limit_gb"] * GB
@@ -1726,6 +1732,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "kind": ("stream" if track and self.is_live(track) else "playlist") if track else "",
                 "volume": self.volume.value(), "max_volume": self.settings["max_volume"],
                 "muted": self.volume_before_mute is not None,
+                "shuffle": bool(self.settings["shuffle"]), "repeat": bool(self.settings["repeat"]),
                 "schedule": self.schedule_summary(),
                 "playlists": sorted(self.saved_playlists(), key=str.lower),
                 "streams": [[url, name] for url, name in streams.items()]}
@@ -1772,6 +1779,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.play_index(0)
         elif action == "announce":
             self.play_announcement(self.find_announcement(value))
+        elif action == "shuffle":
+            self.set_shuffle(bool(value))
+        elif action == "repeat":
+            self.set_repeat(bool(value))
+        elif action == "play_track":
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < len(self.queue):
+                raise ValueError("No song number %s in the queue." % value)
+            self.note_manual()
+            self.play_index(value)
         elif action == "get_plan":
             return self.plan_data()
         elif action == "set_plan":
@@ -1792,8 +1808,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def apply_talio_config(self, config, version):
         """Settings sent from the Talio web app: playlists, schedule, limits, … Only known settings are used."""
         from . import backup
-        from .talio import CONFIG_KEYS
-        values = dict(config)
+        from .talio import CONFIG_KEYS, clean_config
+        values = clean_config(config)
         if isinstance(values.get("playlists"), dict):        # keep only well-formed playlists
             values["playlists"] = {str(name): [t for t in tracks if isinstance(t, dict) and t.get("source")]
                                    for name, tracks in values["playlists"].items() if isinstance(tracks, list)}
@@ -1808,10 +1824,35 @@ class MainWindow(QtWidgets.QMainWindow):
             self.rebuild_playlists()
         self.save_queue()
         self.reload_schedule()
-        self.zones_page.refresh()
         if taken:
+            self.settings_changed(talio=False)
             self.statusBar().showMessage("Settings updated from Talio: %s." % ", ".join(taken), 15000)
+        self.zones_page.refresh()
         return taken
+
+    def talio_status(self):
+        """What the Talio web app shows of this zone: what it does, its queue, its sound outputs, and every setting
+        the web app can change, as they are now on this computer (staff may have changed them here)."""
+        import json
+        from .player import Player
+        from .talio import CONFIG_KEYS, MAX_REPORTED_BYTES
+        status = self.control_status()
+        status["queue"] = [{"title": t.title, "artist": t.artist, "live": bool(self.is_live(t))} for t in self.queue[:300]]
+        status["queue_size"], status["current"] = len(self.queue), self.current
+        try:
+            status["outputs"] = [[device_id, name] for device_id, name, _default in Player.outputs()]
+        except Exception:
+            status["outputs"] = []
+        s = self.settings
+        status["remote"] = {"on": bool(s["remote_on"]), "pins": bool(s["staff_pin"] or s["manager_pin"]),
+                            "link": self.remote_link()}
+        status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
+        status["start_at_login"] = bool(s["start_at_login"])
+        settings = {key: s[key] for key in CONFIG_KEYS}
+        if len(json.dumps(settings, default=str)) > MAX_REPORTED_BYTES:
+            settings.pop("playlists", None)
+        status["settings"] = settings
+        return status
 
     def run_talio_command(self, action, value):
         if action == "check_update":
