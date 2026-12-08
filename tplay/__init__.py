@@ -1,6 +1,6 @@
 """T-Play: a music player that keeps playing all day, online or offline."""
 
-__version__ = "0.4.8"
+__version__ = "0.4.9"
 APP_NAME = "T-Play"
 AUTHOR = "Max (Aitthiphol Kamolsatian)"
 CONTACT = "srayu2100@gmail.com"

@@ -2877,17 +2877,55 @@ class SettingsDialog(QtWidgets.QDialog):
         done = text_button("Done", primary=True)
         done.clicked.connect(self.accept)
         done.setDefault(True)
-        content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, talio_box, body, sound, stream_backup, room, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
-                               margins=(24, 24, 24, 8)))
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidget(content)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Pages with a menu on the left, each about one thing (owner, 8 Dec 2026: "the app settings are very messy,
+        # not organised"). Every setting is still here; Done saves them all, from every page.
+        pages = [
+            ("General", "Business, starting with the computer, updates", [business_box, body, updates]),
+            ("Sound", "Output, playback, room noise", [sound, playback, room]),
+            ("Streams & offline", "Saving songs, recording streams, delay mode, quality", [offline, stream_backup]),
+            ("Zones & remote", "Zones on this computer, control, phone remote, Talio", [zone_box, control, phone, talio_box]),
+            ("Alerts", "E-mail, LINE and Telegram", [email, chats]),
+            ("Backups", "Save and restore the settings", [backup]),
+        ]
+        self.pages = QtWidgets.QStackedWidget()
+        self.menu = QtWidgets.QListWidget()
+        self.menu.setObjectName("settingsMenu")
+        self.menu.setFixedWidth(200)
+        self.menu.setAccessibleName("Settings pages")
+        self.menu.setStyleSheet("QListWidget#settingsMenu { background: transparent; border: 0; border-right: 1px solid #2a2a2d;"
+                                " padding: 16px 8px; outline: 0; }"
+                                "QListWidget#settingsMenu::item { padding: 10px 12px; border-radius: 8px; color: #c9c9cf; }"
+                                "QListWidget#settingsMenu::item:selected { background: #2f2f34; color: white; }"
+                                "QListWidget#settingsMenu::item:hover:!selected { background: #26262a; }")
+        for title, about, sections in pages:
+            item = QtWidgets.QListWidgetItem(title)
+            item.setToolTip(about)
+            self.menu.addItem(item)
+            page = QtWidgets.QWidget()
+            page.setObjectName("transparent")
+            heading = label(title, "title")
+            heading.setStyleSheet("font-size: 20px; font-weight: 600;")
+            page.setLayout(vbox(heading, label(about, "soft"), *sections, None, spacing=20, margins=(28, 24, 28, 8)))
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidget(page)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.pages.addWidget(scroll)
+        self.menu.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.menu.setCurrentRow(min(max(0, SettingsDialog.last_page), len(pages) - 1))
+        self.menu.currentRowChanged.connect(lambda row: setattr(SettingsDialog, "last_page", row))
         footer = frame("footer", hbox(None, cancel, done, margins=(24, 12, 24, 12)))
-        self.setLayout(vbox(scroll, footer, spacing=0))
-        self.resize(720, 780)
+        self.setLayout(vbox(hbox(self.menu, self.pages, spacing=0), footer, spacing=0))
+        self.resize(900, 760)
+
+    last_page = 0                      # the page Settings opens on: the one used last
+
+    def show_page(self, title):
+        """Open the page called title (e.g. "Streams & offline")."""
+        for row in range(self.menu.count()):
+            if self.menu.item(row).text() == title:
+                self.menu.setCurrentRow(row)
 
     def talio_connect_now(self):
         """Try the Talio connection with what is typed now, and show the answer."""
