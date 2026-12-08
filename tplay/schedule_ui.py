@@ -642,11 +642,62 @@ class SchedulePage(QtWidgets.QWidget):
             self.save_plan(settings)
 
 
+def parse_time(text):
+    """"7", "730", "7:30", "7.30", "19 30" or "07:30" -> QTime, or an invalid QTime."""
+    digits = "".join(ch for ch in str(text) if ch.isdigit())
+    if not digits or len(digits) > 4:
+        return QtCore.QTime()
+    if len(digits) <= 2:
+        hour, minute = int(digits), 0
+    else:
+        hour, minute = int(digits[:-2]), int(digits[-2:])
+    return QtCore.QTime(hour, minute) if 0 <= hour <= 23 and 0 <= minute <= 59 else QtCore.QTime()
+
+
+class TimeBox(QtWidgets.QComboBox):
+    """A time to pick from a list (every 30 minutes) or to type: "7", "730", "19:45" all work.
+    Easier than a spin box, where the hour and the minutes are changed one at a time (owner, 8 Dec 2026)."""
+
+    timeChanged = QtCore.Signal(QtCore.QTime)
+
+    def __init__(self, text="07:00"):
+        super().__init__()
+        self.setEditable(True)
+        self.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+        self.addItems(["%02d:%02d" % (h, m) for h in range(24) for m in (0, 30)])
+        self.setMaxVisibleItems(12)
+        self.setMinimumWidth(110)
+        self._time = QtCore.QTime(7, 0)
+        self.setTime(parse_time(text))
+        self.lineEdit().editingFinished.connect(self._typed)
+        self.activated.connect(lambda _i: self._typed())
+
+    def _typed(self):
+        value = parse_time(self.currentText())
+        if value.isValid():
+            self.setTime(value)
+        else:
+            self.setEditText(self._time.toString("HH:mm"))      # not a time: back to the last good one
+
+    def time(self):
+        return QtCore.QTime(self._time)
+
+    def setTime(self, value):
+        if not value.isValid():
+            return
+        changed = value != self._time
+        self._time = QtCore.QTime(value.hour(), value.minute())
+        text = self._time.toString("HH:mm")
+        index = self.findText(text)
+        if index >= 0:
+            self.setCurrentIndex(index)
+        self.setEditText(text)
+        if changed:
+            self.timeChanged.emit(QtCore.QTime(self._time))
+
+
 def time_edit(text):
-    edit = QtWidgets.QTimeEdit(QtCore.QTime.fromString(text, "HH:mm"))
-    edit.setDisplayFormat("HH:mm")
-    edit.setMinimumWidth(110)
-    return edit
+    return TimeBox(text)
 
 
 class ScheduleItemDialog(QtWidgets.QDialog):
@@ -880,7 +931,7 @@ class OperatingHoursDialog(QtWidgets.QDialog):
         self.setWindowTitle("Operating hours")
         self.setStyleSheet(style_sheet() + SCHEDULE_STYLE + "QFrame#row { border-bottom: 1px solid #2a2a2d; }")
         self.setFont(app_font())
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(600)
         hours = sc.clean_hours(settings["hours"])
         self.use = QtWidgets.QCheckBox("Use operating hours: play the schedule only while open")
         self.use.setChecked(settings["use_hours"])
@@ -906,6 +957,18 @@ class OperatingHoursDialog(QtWidgets.QDialog):
             grid.addWidget(end, day + 1, 3)
             grid.addWidget(closed, day + 1, 2, 1, 2)
             self.rows.append((is_open, start, end, closed))
+        # The same hours for every day in one step, with the usual choices one click away.
+        self.all_from, self.all_until = time_edit("07:00"), time_edit("23:00")
+        self.all_from.setAccessibleName("Every day from")
+        self.all_until.setAccessibleName("Every day until")
+        set_all = text_button("Set every day")
+        set_all.clicked.connect(lambda: self.set_every_day(self.all_from.time(), self.all_until.time()))
+        always = text_button("Open 24 hours")
+        always.clicked.connect(lambda: self.set_every_day(QtCore.QTime(0, 0), QtCore.QTime(0, 0)))
+        self.quick = vbox(label("EVERY DAY", "section"),
+                          hbox(label("From"), self.all_from, label("until"), self.all_until, None, spacing=8),
+                          hbox(set_all, always, None, spacing=8),
+                          spacing=8)
         self.silent = QtWidgets.QRadioButton("Silent")
         self.quiet = QtWidgets.QRadioButton("Play the fallback folder quietly (20%)")
         (self.quiet if settings["closed_mode"] == "quiet" else self.silent).setChecked(True)
@@ -919,13 +982,29 @@ class OperatingHoursDialog(QtWidgets.QDialog):
         save.setDefault(True)
         self.hours_box = QtWidgets.QWidget()
         self.hours_box.setObjectName("transparent")
-        self.hours_box.setLayout(vbox(grid, label("WHEN CLOSED", "section"), self.silent, self.quiet,
+        self.hours_box.setLayout(vbox(self.quick, label("EACH DAY", "section"), grid, label("WHEN CLOSED", "section"), self.silent, self.quiet,
                                       self.quiet_note, spacing=8))
         note = label("A closing time at or before the opening time means open past midnight "
                      "(for example 18:00 – 02:00).", "muted", word_wrap=True)
         note.setStyleSheet("font-size: 12px;")
-        self.setLayout(vbox(self.use, self.hours_box, note, None, hbox(None, cancel, save), spacing=14,
-                            margins=(24, 24, 24, 24)))
+        body = QtWidgets.QWidget()
+        body.setObjectName("transparent")
+        body.setLayout(vbox(self.use, self.hours_box, note, None, spacing=14, margins=(24, 24, 24, 8)))
+        scroll = QtWidgets.QScrollArea()             # a short laptop screen scrolls instead of squeezing the days
+        scroll.setWidget(body)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        self.setLayout(vbox(scroll, hbox(None, cancel, save, margins=(24, 8, 24, 20)), spacing=0))
+        self.resize(600, 820)
+        self.update_form()
+
+    def set_every_day(self, start, end):
+        for is_open, day_start, day_end, _closed in self.rows:
+            is_open.setChecked(True)
+            day_start.setTime(start)
+            day_end.setTime(end)
         self.update_form()
 
     def update_form(self, *_args):

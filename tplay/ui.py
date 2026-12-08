@@ -184,8 +184,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("%s — %s" % (APP_NAME, self.zone) if self.zone else APP_NAME)
         self.setWindowIcon(app_icon())
         self.setFont(app_font())
-        self.resize(1280, 860)
-        self.setMinimumSize(960, 600)   # fits a 1024 x 768 screen
+        self.resize(1280, 860)          # made smaller on smaller screens: widgets.ScreenFit
+        self.setMinimumSize(760, 480)   # fits a 1366 x 768 laptop at 150% display scaling
         self.setStyleSheet(style_sheet())
         self.noise_offset = 0          # volume points added or taken away for the room's noise
         self.fade_started_for = None   # the play a crossfade already began from
@@ -2256,7 +2256,8 @@ class AboutDialog(QtWidgets.QDialog):
         self.setWindowTitle("About T-Play")
         self.setStyleSheet(style_sheet())
         self.setFont(app_font())
-        self.setFixedSize(520, 660)
+        self.resize(520, 660)
+        self.setMinimumSize(420, 420)
         logo = QtWidgets.QLabel()
         logo.setPixmap(app_icon().pixmap(72, 72))
         name = label("T-Play")
@@ -2294,7 +2295,15 @@ class AboutDialog(QtWidgets.QDialog):
             items.setAlignment(widget, Qt.AlignHCenter)
         items.setAlignment(buttons, Qt.AlignHCenter)
         items.insertSpacing(6, -8)
-        self.setLayout(items)
+        body = QtWidgets.QWidget()
+        body.setObjectName("transparent")
+        body.setLayout(items)
+        scroll = QtWidgets.QScrollArea()             # scrolls on a short screen instead of squeezing
+        scroll.setWidget(body)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setLayout(vbox(scroll, margins=(0, 0, 0, 0)))
 
 
 class SettingsDialog(QtWidgets.QDialog):

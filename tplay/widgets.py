@@ -404,3 +404,36 @@ class ArtTile(QtWidgets.QLabel):
         painter.end()
         canvas.setDevicePixelRatio(scale)
         self.setPixmap(canvas)
+
+
+# ---- every window fits the screen it opens on (owner, 8 Dec 2026: "the UI is overlap from the user screen") ----
+
+def fit_to_screen(window, share=0.94):
+    """Shrink window to fit the free part of its screen (without the taskbar) and keep it fully on that screen.
+    Laptops at venues are often 1366 x 768, or smaller still with Windows display scaling at 125-150%."""
+    screen = window.screen() or QtGui.QGuiApplication.primaryScreen()
+    if screen is None:
+        return
+    area = screen.availableGeometry()
+    width, height = int(area.width() * share), int(area.height() * share)
+    window.setMinimumSize(min(window.minimumWidth(), width), min(window.minimumHeight(), height))
+    if window.maximumWidth() > width and window.maximumWidth() < 16777215:
+        window.setMaximumWidth(max(width, window.minimumWidth()))
+    if window.maximumHeight() > height and window.maximumHeight() < 16777215:
+        window.setMaximumHeight(max(height, window.minimumHeight()))
+    window.resize(min(window.width(), width), min(window.height(), height))
+    frame = window.frameGeometry()
+    x = min(max(frame.x(), area.left()), area.left() + area.width() - frame.width())
+    y = min(max(frame.y(), area.top()), area.top() + area.height() - frame.height())
+    window.move(max(area.left(), x), max(area.top(), y))
+
+
+class ScreenFit(QtCore.QObject):
+    """Fits each main window and dialog to its screen the first time it shows."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Show and isinstance(obj, (QtWidgets.QDialog, QtWidgets.QMainWindow)) \
+                and obj.isWindow() and not obj.property("tplay_fitted"):
+            obj.setProperty("tplay_fitted", True)
+            fit_to_screen(obj)
+        return False

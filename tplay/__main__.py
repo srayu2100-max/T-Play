@@ -133,6 +133,9 @@ def main(argv=None):
     from . import APP_NAME
 
     app = QtWidgets.QApplication(sys.argv[:1])
+    from .widgets import ScreenFit
+    app._screen_fit = ScreenFit(app)             # every window and dialog fits the screen it opens on
+    app.installEventFilter(app._screen_fit)
     app.setApplicationName(APP_NAME)
     if args.smoke_test is not None:
         os.environ["TPLAY_NO_TALIO"] = "1"        # a check of the app, not a venue: don't join Talio
