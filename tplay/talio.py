@@ -35,7 +35,7 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "offline", "cache_limit_gb", "download_ahead", "repeat", "shuffle", "auto_update", "autoplay_on_start",
                "noise_on", "noise_range", "remote_on", "email_on", "email_to", "daily_report_on", "daily_report_time",
                "audio_output", "audio_output_name", "stream_backup_on", "stream_backup_minutes",
-               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s")
+               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s", "keep_awake")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track")
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this

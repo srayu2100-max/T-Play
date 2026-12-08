@@ -178,6 +178,7 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 | `stream_delay_minutes` | 2–120 minutes behind (3 by default) |
 | `stream_quality` | "best", "auto" or "low" |
 | `stream_low_links` | {stream link: its low-data link}, http(s) only |
+| `keep_awake` | true/false: the computer does not go to sleep while the music plays (true by default) |
 | `stream_buffer_s` | 0–120: live streams play this many seconds behind live from a buffer in memory, so shorter drops are never heard (30 by default, 0 = off; nothing is saved on disk) |
 
 ### Join codes and the zone's place (0.5.0)

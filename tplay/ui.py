@@ -158,6 +158,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.delay_server = None
         self.smooth_server = None      # live streams through a buffer in memory (smooth.py)
         self.smooth_link = ""          # the station played through it now
+        from .awake import KeepAwake
+        self.awake = KeepAwake()       # the computer does not go to sleep while the music plays (8 Dec 2026)
+        self.awake_off = QtCore.QTimer(self)
+        self.awake_off.setSingleShot(True)
+        self.awake_off.setInterval(120000)       # stopped for 2 minutes (not just reconnecting): sleep is allowed again
+        self.awake_off.timeout.connect(lambda: self.awake.set(False))
         self.backup_of = None           # (queue, current) to go back to when the stream answers again
         self.seeking = False
         self.widget = None
@@ -1159,6 +1165,11 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---- playback ---------------------------------------------------------
 
     def set_playing_ui(self, playing):
+        if playing and self.settings["keep_awake"] and not os.environ.get("TPLAY_NO_AWAKE"):
+            self.awake_off.stop()
+            self.awake.set(True)
+        elif self.awake.on and not self.awake_off.isActive():
+            self.awake_off.start()
         for button in (self.play_button, self.np_play):
             set_play_state(button, playing)
         if self.widget:
@@ -2283,6 +2294,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.smooth_server is not None:
             self.smooth_server.close()
             self.smooth_server = None
+        self.awake.set(False)
         if self.widget:
             self.widget.close()
         super().closeEvent(event)
@@ -2677,6 +2689,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if self.buffer_s.findData(settings["stream_buffer_s"]) < 0:
             self.buffer_s.addItem("%d seconds behind live" % settings["stream_buffer_s"], settings["stream_buffer_s"])
         self.buffer_s.setCurrentIndex(self.buffer_s.findData(settings["stream_buffer_s"]))
+        self.keep_awake = QtWidgets.QCheckBox()
+        self.keep_awake.setChecked(settings["keep_awake"])
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2786,6 +2800,9 @@ class SettingsDialog(QtWidgets.QDialog):
         body = vbox(label("STARTUP", "section"),
                     row("Open T-Play when I log in", self.login),
                     row("Start playing when T-Play opens", self.autoplay),
+                    row("Keep the computer awake while music plays", self.keep_awake,
+                        note="A computer that goes to sleep stops the music and the internet. The screen can still "
+                             "turn off."),
                     row("Play in background before login", before_login,
                         note="Not possible: Windows and macOS give apps no sound before login."),
                     spacing=0)
@@ -3187,6 +3204,9 @@ class SettingsDialog(QtWidgets.QDialog):
         s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["stream_delay_on"], s["stream_delay_minutes"] = self.delay_on.isChecked(), self.delay_minutes.value()
         s["stream_buffer_s"] = self.buffer_s.currentData()
+        s["keep_awake"] = self.keep_awake.isChecked()
+        if not s["keep_awake"] and hasattr(self.parent(), "awake"):
+            self.parent().awake.set(False)
         s["stream_quality"] = self.quality.currentData()
         links = dict(s["stream_low_links"] or {})
         for url, field in self.low_links.items():
