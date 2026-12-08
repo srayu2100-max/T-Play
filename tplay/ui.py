@@ -1327,7 +1327,7 @@ class MainWindow(QtWidgets.QMainWindow):
             track = queue[current] if queue and 0 <= current < len(queue) else None
         live = track is not None and self.is_live(track) and (self.active or self.retry_timer.isActive() or self.on_backup)
         if self.settings["stream_backup_on"] and live:
-            self.recorder.record(track.source, self.settings["stream_backup_hours"])
+            self.recorder.record(track.source, self.settings["stream_backup_minutes"] / 60)
         else:
             self.recorder.stop()
 
@@ -2431,10 +2431,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.backup_on = QtWidgets.QCheckBox()
         self.backup_on.setChecked(settings["stream_backup_on"])
         self.backup_hours = QtWidgets.QSpinBox()
-        self.backup_hours.setRange(1, 24)
-        self.backup_hours.setSuffix(" hours")
-        self.backup_hours.setValue(settings["stream_backup_hours"])
-        self.backup_hours.setFixedWidth(110)
+        self.backup_hours.setRange(60, 1440)
+        self.backup_hours.setSingleStep(10)
+        self.backup_hours.setSuffix(" minutes")
+        self.backup_hours.setValue(settings["stream_backup_minutes"])
+        self.backup_hours.setFixedWidth(130)
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2613,7 +2614,7 @@ class SettingsDialog(QtWidgets.QDialog):
                                  note="Goes back to the live stream as soon as the internet returns. The recording is "
                                       "locked to T-Play on this computer: it does not play anywhere else and is never "
                                       "exported. Plain internet-radio links only (not .m3u8 or udp)."),
-                             row("Keep the last", self.backup_hours, note="About 60 MB per hour at 128 kbit/s."),
+                             row("Keep the last", self.backup_hours, note="700 minutes is about 11 hours 40 minutes: about 700 MB at 128 kbit/s."),
                              spacing=0)
         phone = vbox(label("PHONE REMOTE", "section"),
                      row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
@@ -2873,7 +2874,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 return
         s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
-        s["stream_backup_on"], s["stream_backup_hours"] = self.backup_on.isChecked(), self.backup_hours.value()
+        s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["noise_device"] = self.noise_device.currentData() or ""
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:

@@ -1,7 +1,7 @@
 """Offline backup for live streams (owner, 8 Dec 2026).
 
-While a live stream plays, T-Play records it in pieces of SEGMENT_S seconds and keeps the last few hours (10 by
-default). When the internet drops, the zone plays the recording instead of going silent, and goes back to the
+While a live stream plays, T-Play records it in pieces of SEGMENT_S seconds and keeps the last 700 minutes by
+default. When the internet drops, the zone plays the recording instead of going silent, and goes back to the
 live stream as soon as it answers again.
 
 The pieces are locked to T-Play on this computer: each is encrypted with a key made from a secret kept in T-Play's

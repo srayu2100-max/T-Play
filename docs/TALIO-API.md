@@ -173,7 +173,7 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 | `email_to`, `audio_output`, `audio_output_name` | text |
 | `daily_report_time` | "HH:MM" |
 | `stream_backup_on` | true/false: record live streams and play the recording when the internet drops (only where the licence allows it) |
-| `stream_backup_hours` | 1–24 hours kept |
+| `stream_backup_minutes` | 60–1440 minutes kept (700 by default) |
 
 New commands: `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
 
