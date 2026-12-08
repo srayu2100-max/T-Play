@@ -228,7 +228,7 @@ def test_with_delay_mode_the_stream_plays_from_the_recording(qapp, tmp_path):
         win.queue, win.current = [Track(url, "Bar radio")], 0
         win.play_index(0)
         assert win.on_delay and win.player.played[-1].startswith("http://127.0.0.1:")
-        assert win.talio_status()["delay"] == {"on": True, "playing": True, "minutes": 3}
+        assert win.talio_status()["delay"] == {"on": True, "playing": True, "minutes": 3, "target": 3}
         win.retry_stream()                                      # if our own delayed stream ever stops
         assert not win.on_delay and win.player.played[-1] == url
         win.delay_off_until = 0
@@ -326,3 +326,33 @@ def test_talio_can_set_the_quality_but_only_with_real_links():
     assert clean_config({"stream_quality": "ultra"}) == {}
     cleaned = clean_config({"stream_low_links": {"http://a/128": " http://a/64 ", "http://b": "file:///etc/x"}})
     assert cleaned == {"stream_low_links": {"http://a/128": "http://a/64"}}
+
+
+def test_a_60_minute_delay_starts_after_minutes_not_an_hour(qapp, tmp_path):
+    """Owner, 8 Dec 2026: "delay mode at 60 minutes, I want it efficient": with 7 minutes recorded it already plays
+    6 minutes behind (and grows with every drop), instead of playing live for the first hour."""
+    win = make_window(tmp_path, "Bar")
+    try:
+        url = "http://radio.example/stream"
+        win.settings.update({"stream_backup_on": True, "stream_delay_on": True, "stream_delay_minutes": 60})
+        now = int(time.time())
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in range(7, 0, -1)])
+        assert win.delay_minutes_now(url) == 6
+        win.queue, win.current = [Track(url, "Bar radio")], 0
+        win.play_index(0)
+        assert win.on_delay and win.player.played[-1].endswith("/6/live.mp3")
+        assert win.talio_status()["delay"]["minutes"] == 6 and win.talio_status()["delay"]["target"] == 60
+        assert "6 min behind" in win.recording_line()
+        win.player.played.clear()
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in (3, 2)])   # too little after a long gap
+        import shutil
+        shutil.rmtree(os.path.join(win.backup_folder()), ignore_errors=True)
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in (3, 2, 1)])
+        assert win.delay_minutes_now(url) == 2 and not win.delay_ready(url)    # under 5 minutes: not yet
+    finally:
+        win.recorder.stop()
+        if win.delay_server:
+            win.delay_server.close()
+        win.quitting = True
+        win.control.close()
+        win.close()

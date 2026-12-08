@@ -288,7 +288,12 @@ class SchedulePage(QtWidgets.QWidget):
         add = text_button("Add to schedule", primary=True)
         add.clicked.connect(lambda: self.edit_item(None))
         titles = vbox(label("SCHEDULE", "section"), label("Weekly schedule", "heading"), self.subtitle, spacing=6)
-        top = hbox(titles, None, announcements, hours_button, one_off, add, spacing=12)
+        # After the music was changed by hand: hand it back to the schedule now, not at the next change.
+        self.resume_button = text_button("Back to the schedule")
+        self.resume_button.setToolTip("Play what the schedule says now")
+        self.resume_button.clicked.connect(lambda: self.main.resume_schedule())
+        self.resume_button.hide()
+        top = hbox(titles, None, self.resume_button, announcements, hours_button, one_off, add, spacing=12)
         for w in (announcements, hours_button, one_off, add):
             top.setAlignment(w, Qt.AlignBottom)
 
@@ -499,6 +504,7 @@ class SchedulePage(QtWidgets.QWidget):
 
     def refresh(self):
         main = self.main
+        self.resume_button.setVisible(bool(main.settings["schedule_on"] and main.manual_until and main.clock() < main.manual_until))
         try:
             settings = self.plan_settings()
         except Exception as error:
@@ -523,7 +529,7 @@ class SchedulePage(QtWidgets.QWidget):
         if not settings["schedule_on"]:
             self.now_text.setText("Schedule is off")
         elif self.plan_zone == main.zone and main.manual_until and now < main.manual_until:
-            self.now_text.setText("Paused by hand · resumes at %s" % main.manual_until.strftime("%H:%M"))
+            self.now_text.setText("Changed by hand · resumes at %s" % main.manual_until.strftime("%H:%M"))
         elif playing:
             self.now_text.setText("%s · %s until %s" % (playing["name"], KIND_LABEL[playing["kind"]].lower(),
                                                         sc.end_text(playing["end"])))

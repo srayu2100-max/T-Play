@@ -67,6 +67,7 @@ DEFAULTS = {
     "stream_low_links": {},       # a stream's low-data link (lower kbit/s, same format), by the stream's own link
     "stream_delay_on": False,     # delay mode: play live streams a few minutes behind, from the recording
     "stream_delay_minutes": 3,    # how far behind (2-120): drops shorter than this are never heard
+    "volume_bands": [],           # [{"from": "18:00", "to": "23:00", "min": 30, "max": 80}]: limits by time of day
     "keep_awake": True,           # the computer does not go to sleep while the music plays (the screen may turn off)
     "stream_buffer_s": 30,        # live streams play this many seconds behind, from memory: shorter drops are never
                                   # heard (0 = off; nothing is saved on disk, so no licence question; 8 Dec 2026)

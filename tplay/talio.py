@@ -35,9 +35,10 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "offline", "cache_limit_gb", "download_ahead", "repeat", "shuffle", "auto_update", "autoplay_on_start",
                "noise_on", "noise_range", "remote_on", "email_on", "email_to", "daily_report_on", "daily_report_time",
                "audio_output", "audio_output_name", "stream_backup_on", "stream_backup_minutes",
-               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s", "keep_awake")
+               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s", "keep_awake", "volume_bands")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
-            "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track")
+            "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track",
+            "resume_schedule")
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
 RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
           "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40),
@@ -61,6 +62,17 @@ def clean_config(values):
                 continue
             value = {k: v.strip() for k, v in value.items() if isinstance(k, str) and isinstance(v, str) and
                      len(v) < 2000 and re.match(r"https?://", v.strip())}
+        if key == "volume_bands":
+            if not isinstance(value, list):
+                continue
+            good = []
+            for band in value[:12]:
+                if isinstance(band, dict) and all(isinstance(band.get(k), str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d|24:00", band.get(k))
+                                                  for k in ("from", "to")) and \
+                        all(isinstance(band.get(k), int) and not isinstance(band.get(k), bool) and 0 <= band[k] <= 100
+                            for k in ("min", "max")) and band["min"] <= band["max"]:
+                    good.append({k: band[k] for k in ("from", "to", "min", "max")})
+            value = good
         if key == "daily_report_time" and not (isinstance(value, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value)):
             continue
         if key in ("email_to", "outlet_name", "business_name", "fallback_folder", "audio_output", "audio_output_name") \

@@ -183,3 +183,41 @@ def test_another_zone_reloads_its_schedule(win, monkeypatch, tmp_path):
     other.save()
     win.reload_schedule()
     assert win.settings["schedule"] == []
+
+
+def test_opening_with_nothing_scheduled_plays_the_music_again(win):
+    """8 Dec 2026, "the scheduler still does not work well": after closing time, the music came back only when a
+    schedule line began exactly at opening time."""
+    win.settings["use_hours"] = True
+    win.settings["hours"] = {str(d): ["06:00", "20:00"] for d in range(7)}
+    win.now = at("19:00")
+    win.run_schedule()
+    win.now = at("20:00")
+    win.run_schedule()
+    assert not win.active                                   # closed: silent
+    win.now = at("06:30", day=1)                            # open, and nothing scheduled before 07:00
+    win.run_schedule()
+    assert win.active and win.player.played[-1].endswith("n1.mp3")
+    win.now = at("07:00", day=1)
+    win.run_schedule()
+    assert win.player.played[-1].endswith("m1.mp3")
+
+
+def test_a_missing_playlist_is_tried_again(win):
+    win.settings["playlists"] = {"Night drive": win.settings["playlists"]["Night drive"]}   # Morning focus not here yet
+    win.now = at("08:00")
+    win.run_schedule()
+    assert not win.player.played                            # cannot play it yet
+    win.settings["playlists"] = {**win.settings["playlists"],
+                                 "Morning focus": [{"source": win.settings["playlists"]["Night drive"][0]["source"]}]}
+    win.rebuild_playlists()
+    win.run_schedule()                                      # 15 seconds later: it is there now
+    assert win.player.played and win.scheduled_key[0] == 1
+
+
+def test_back_to_the_schedule_at_once(win):
+    win.run_schedule()
+    win.toggle_play()                                       # paused by hand during Lobby: waits until 17:00
+    assert win.manual_until == at("17:00")
+    win.run_talio_command("resume_schedule", None)          # from Talio, or the schedule page's button
+    assert win.manual_until is None and win.player.played[-1] == LOBBY and win.player.state == "playing"

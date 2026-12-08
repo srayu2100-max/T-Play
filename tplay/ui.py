@@ -7,6 +7,7 @@ Now playing view.
 """
 
 import datetime as dt
+DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
 import os
 import time
 import random
@@ -156,6 +157,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_delay = False           # playing a live stream a few minutes behind, from the recording
         self.delay_off_until = 0.0      # delay mode failed: play the stream directly until then
         self.delay_server = None
+        self.delay_playing = 0             # minutes behind live delay mode plays now
         self.smooth_server = None      # live streams through a buffer in memory (smooth.py)
         self.smooth_link = ""          # the station played through it now
         from .awake import KeepAwake
@@ -866,12 +868,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if info["state"] == "unsupported":
             return "This stream cannot be recorded"
         if info["state"] != "recording":
-            where = ("playing %d min behind from the recording" % self.settings["stream_delay_minutes"]) if self.on_delay \
+            where = ("playing %d min behind from the recording" % self.delay_playing) if self.on_delay \
                 else "reconnecting"
             return "Internet down: %s · %d min recorded%s" % (where, ready, drops)
         if self.on_delay:
-            return "Delay mode · %d min behind live · recording %s · %d min recorded%s" % (
-                self.settings["stream_delay_minutes"], quality or "", ready, drops)
+            return "Delay mode · %d min behind live%s · recording %s · %d min recorded%s" % (
+                self.delay_playing, "" if self.delay_playing >= self.settings["stream_delay_minutes"] else
+                " (grows to %d with each drop and at the next start)" % self.settings["stream_delay_minutes"],
+                quality or "", ready, drops)
         if self.settings["stream_delay_on"]:
             return "Live · recording %s · %d of %d min ready for delay mode%s" % (
                 quality or "", min(ready, self.settings["stream_delay_minutes"]), self.settings["stream_delay_minutes"], drops)
@@ -1341,14 +1345,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.noise_offset = offset
         self.set_volume(self.volume.value())
 
+    def volume_range(self):
+        """(lowest, highest) volume allowed now: the zone's limit, narrowed by a time-of-day band set by a manager
+        (Talio, 8 Dec 2026: "volume limits for staff", e.g. 20-60 % by day, 30-80 % in the evening)."""
+        low, high = 0, self.settings["max_volume"]
+        now = self.clock().strftime("%H:%M")
+        for band in self.settings["volume_bands"] or []:
+            start, end = band.get("from", ""), band.get("to", "")
+            inside = start <= now < end if start <= end else (now >= start or now < end)
+            if inside:
+                low, high = max(low, int(band.get("min", 0))), min(high, int(band.get("max", 100)))
+                break
+        return min(low, high), high
+
     def apply_limits(self):
-        """The zone's volume limit applies to the sliders, the widget and remotes."""
-        limit = self.settings["max_volume"]
+        """The zone's volume limits apply to the sliders, the widget and remotes."""
+        low, limit = self.volume_range()
+        self.limits_now = (low, limit)
         for slider in (getattr(self, "volume", None), getattr(self, "np_volume", None)):
             if slider is not None:
-                slider.setMaximum(limit)
+                slider.setRange(low, limit)
         if self.settings["volume"] > limit:
             self.settings["volume"] = limit
+        if self.settings["volume"] < low:
+            self.settings["volume"] = low
         if hasattr(self, "volume"):
             self.set_volume(min(self.volume.value(), limit))
 
@@ -1518,8 +1538,23 @@ class MainWindow(QtWidgets.QMainWindow):
         now, delay = time.time(), s["stream_delay_minutes"] * 60
         if found[-1][0] < now - delay - 3 * streambackup.SEGMENT_S:
             return self.retry_timer.isActive() or not self.player.is_playing()     # old recording: only when lost
-        recent = [start for start, _p in found if start >= now - delay - 2 * streambackup.SEGMENT_S]
-        return len(recent) * streambackup.SEGMENT_S >= delay - streambackup.SEGMENT_S
+        # Not an hour of waiting for a 60-minute delay (owner, 8 Dec 2026: "delay mode at 60 minutes, I want it
+        # efficient"): delay mode starts as soon as a few minutes are recorded, as far behind as is recorded.
+        return self.delay_minutes_now(url) >= min(DELAY_START_MIN, s["stream_delay_minutes"])
+
+    def delay_minutes_now(self, url):
+        """How far behind live delay mode can play now: the minutes recorded without a gap, up to the chosen delay.
+        Played in order from there, every internet drop adds its length to the delay, so the protection grows."""
+        from . import streambackup
+        found = streambackup.pieces(self.backup_folder(), url)
+        target, now = self.settings["stream_delay_minutes"], time.time()
+        recent = sorted((start for start, _p in found if start >= now - (target + 2) * streambackup.SEGMENT_S), reverse=True)
+        run, last = 0, now
+        for start in recent:                          # the newest unbroken run of minutes
+            if last - start > 2.5 * streambackup.SEGMENT_S:
+                break
+            run, last = run + 1, start
+        return max(0, min(target, run * streambackup.SEGMENT_S // 60 - 1))
 
     def delay_url(self, url):
         from . import streambackup
@@ -1531,7 +1566,8 @@ class MainWindow(QtWidgets.QMainWindow):
             piece = self.open_backup_piece(streambackup.queue_source(found[-1][1]))
             if piece:
                 ext = streambackup.extension_for(piece[0].get("mime", ""))
-        return self.delay_server.url(url, self.settings["stream_delay_minutes"], ext)
+        self.delay_playing = max(1, self.delay_minutes_now(url)) if self.delay_minutes_now(url) else self.settings["stream_delay_minutes"]
+        return self.delay_server.url(url, self.delay_playing, ext)
 
     def check_delay(self):
         """Every half minute: a live stream played directly moves to delay mode as soon as enough is recorded."""
@@ -1541,7 +1577,7 @@ class MainWindow(QtWidgets.QMainWindow):
         track = self.queue[self.current]
         if self.is_live(track) and self.delay_ready(track.source):
             self.statusBar().showMessage("Delay mode: the stream now plays %d minutes behind, so internet drops "
-                                         "are not heard." % self.settings["stream_delay_minutes"], 15000)
+                                         "are not heard." % max(1, self.delay_minutes_now(track.source)), 15000)
             self.play_index(self.current, reason="delay mode")
 
     def retry_stream(self):
@@ -1649,8 +1685,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_playing_ui(True)
 
     def set_volume(self, value):
-        value = min(int(value), self.settings["max_volume"])
-        self.player.set_volume(max(0, min(self.settings["max_volume"], value + self.noise_offset)))
+        low, high = self.volume_range()
+        value = max(low, min(int(value), high))
+        self.player.set_volume(max(0, min(high, value + self.noise_offset)))
         self.settings["volume"] = value
         for slider in (self.volume, self.np_volume):
             if slider.value() != value:
@@ -1684,6 +1721,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("None of the songs in the queue could be played.", 10000)
 
     def tick(self):
+        if self.settings["volume_bands"] and self.volume_range() != getattr(self, "limits_now", None):
+            self.apply_limits()                     # a new time band began: the volume moves into it
+            self.set_volume(self.settings["volume"])
         if not self.active:
             return
         live = bool(self.queue) and self.is_live(self.queue[self.current])
@@ -1868,15 +1908,24 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             key = "closed" if closed else None
         if key is None:
+            if self.scheduled_key == "closed" and not self.active and self.queue:
+                # Opening time with nothing scheduled: the music that played before closing starts again (it stayed
+                # silent all day before, 8 Dec 2026: "the scheduler still does not work well").
+                if self.volume_before_closed is not None:
+                    self.volume.setValue(self.volume_before_closed)
+                    self.volume_before_closed = None
+                self.on_fallback = False
+                self.play_index(self.current, reason="schedule: open")
             self.scheduled_key = None      # open, nothing scheduled: the last music keeps playing
             return
         if key == self.scheduled_key:
             return
-        self.scheduled_key = key
         if item:
-            self.play_scheduled(item)
+            if not self.play_scheduled(item):
+                return                     # not found now (e.g. a playlist still on its way): tried again in 15 s
         else:
             self.close_for_now()
+        self.scheduled_key = key
         if self.pages.currentIndex() == self.PAGE_SCHEDULE:
             self.schedule_page.refresh()
 
@@ -1887,12 +1936,26 @@ class MainWindow(QtWidgets.QMainWindow):
             return [Track(item["source"], item["name"])]
         return scan_folder(item["source"]) if os.path.isdir(item["source"]) else []
 
+    def resume_schedule(self):
+        """Back to the schedule now, after the music was changed by hand."""
+        self.manual_until = None
+        self.scheduled_key = None
+        self.run_schedule()
+        if self.pages.currentIndex() == self.PAGE_SCHEDULE:
+            self.schedule_page.refresh()
+
     def play_scheduled(self, item):
+        """Play a schedule item. False when it cannot be found (said once, then tried again quietly)."""
         tracks = self.tracks_for(item)
         if not tracks:
-            self.statusBar().showMessage("The schedule wanted to play “%s”, but it could not be found." % item["name"],
-                                         30000)
-            return
+            if getattr(self, "schedule_missing", None) != item["id"]:
+                self.schedule_missing = item["id"]
+                from . import applog
+                applog.write("schedule: %s not found; trying again every 15 seconds" % item["name"])
+                self.statusBar().showMessage("The schedule wants to play “%s”, but it cannot be found. T-Play keeps "
+                                             "trying." % item["name"], 30000)
+            return False
+        self.schedule_missing = None
         if item["shuffle"]:
             random.shuffle(tracks)
         self.retry_timer.stop()
@@ -1905,6 +1968,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.play_index(0, fade=True, reason="schedule: %s" % item["name"])
         self.statusBar().showMessage("Schedule: playing %s until %s." % (item["name"], sc.end_text(item["end"])),
                                      15000)
+        return True
 
     def close_for_now(self):
         """Closing time: silence, or quiet music from the fallback folder."""
@@ -1998,7 +2062,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return {"zone": self.zone or "Main", "outlet": self.settings["outlet_name"], "version": __version__,
                 "state": state, "title": title, "artist": artist,
                 "kind": ("backup" if self.on_backup else "stream" if track and self.is_live(track) else "playlist") if track else "",
-                "volume": self.volume.value(), "max_volume": self.settings["max_volume"],
+                "volume": self.volume.value(), "max_volume": self.volume_range()[1], "min_volume": self.volume_range()[0],
                 "muted": self.volume_before_mute is not None,
                 "shuffle": bool(self.settings["shuffle"]), "repeat": bool(self.settings["repeat"]),
                 "schedule": self.schedule_summary(),
@@ -2051,6 +2115,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_shuffle(bool(value))
         elif action == "repeat":
             self.set_repeat(bool(value))
+        elif action == "resume_schedule":
+            self.resume_schedule()
         elif action == "play_track":
             if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < len(self.queue):
                 raise ValueError("No song number %s in the queue." % value)
@@ -2085,7 +2151,7 @@ class MainWindow(QtWidgets.QMainWindow):
         backup.make(self.settings.directory, "before-talio")
         taken = self.settings.update(values, CONFIG_KEYS)
         self.settings["talio_config_version"] = version
-        if "max_volume" in taken or "volume" in taken:
+        if "max_volume" in taken or "volume" in taken or "volume_bands" in taken:
             self.apply_limits()
             self.set_volume(self.settings["volume"])
         if "playlists" in taken:
@@ -2116,7 +2182,8 @@ class MainWindow(QtWidgets.QMainWindow):
                             "link": self.remote_link()}
         from . import streambackup
         live_url = self.recorder.url
-        status["delay"] = {"on": bool(s["stream_delay_on"]), "playing": self.on_delay, "minutes": s["stream_delay_minutes"]}
+        status["delay"] = {"on": bool(s["stream_delay_on"]), "playing": self.on_delay,
+                           "minutes": self.delay_playing if self.on_delay else s["stream_delay_minutes"], "target": s["stream_delay_minutes"]}
         info = self.recorder.info()
         status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
                             "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0,

@@ -193,7 +193,7 @@ also holds `joined` with the same two names.
 
 The `status` also holds `smooth`: `{"on", "seconds", "playing", "state", "depth", "drops_hour"}` for the buffer.
 
-New commands: `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
+New commands: `resume_schedule` (back to the schedule after a change by hand, 0.5.2), `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
 
 The `status` each zone reports now also holds `shuffle`, `repeat`, `queue` (up to 300 songs: title, artist, live),
 `queue_size`, `current`, `outputs` (`[id, name]` of each sound output), `remote` (`on`, `pins`, `link`),
