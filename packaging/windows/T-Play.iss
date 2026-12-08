@@ -92,3 +92,37 @@ function ShouldRelaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
+
+// A copy of one settings.json in its backups folder, named as T-Play names its own backups.
+procedure BackUpSettings(Folder: String);
+begin
+  if not FileExists(Folder + '\settings.json') then
+    exit;
+  ForceDirectories(Folder + '\backups');
+  FileCopy(Folder + '\settings.json', Folder + '\backups\settings-' +
+           GetDateTimeString('yyyymmdd-hhnnss', #0, #0) + '-before-update.json', False);
+end;
+
+// Before any program file is replaced: a copy of the settings of the main window and of every zone, so an
+// update can always be undone in T-Play › Settings › Backups.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Base: String;
+  Find: TFindRec;
+begin
+  if CurStep <> ssInstall then
+    exit;
+  Base := ExpandConstant('{userappdata}\T-Play');
+  BackUpSettings(Base);
+  if FindFirst(Base + '\zones\*', Find) then
+  begin
+    try
+      repeat
+        if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Find.Name <> '.') and (Find.Name <> '..') then
+          BackUpSettings(Base + '\zones\' + Find.Name);
+      until not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+  end;
+end;
