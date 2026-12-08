@@ -35,14 +35,14 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "offline", "cache_limit_gb", "download_ahead", "repeat", "shuffle", "auto_update", "autoplay_on_start",
                "noise_on", "noise_range", "remote_on", "email_on", "email_to", "daily_report_on", "daily_report_time",
                "audio_output", "audio_output_name", "stream_backup_on", "stream_backup_minutes",
-               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links")
+               "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track")
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
 RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
           "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40),
           "stream_backup_minutes": (60, 1440),
-          "stream_delay_minutes": (2, 120)}
+          "stream_delay_minutes": (2, 120), "stream_buffer_s": (0, 120)}
 
 
 def clean_config(values):
@@ -115,9 +115,19 @@ def sync(url, token, body, timeout=20):
 
 
 def device_info(settings, zone):
-    return {"zone": zone or "Main", "outlet": settings["outlet_name"], "business_type": settings["business_type"],
+    info = {"zone": zone or "Main", "outlet": settings["outlet_name"], "business_type": settings["business_type"],
             "business_name": settings["business_name"], "version": __version__, "computer": socket.gethostname(),
             "system": "%s %s" % (platform.system(), platform.release())}
+    if settings["talio_join_code"]:
+        info["join_code"] = settings["talio_join_code"]      # a location's join code: joins it at once (Talio 8 Dec 2026)
+    return info
+
+
+def clean_code(text):
+    """A join code as typed: letters and digits only, upper case, shown as ABCD-EFGH."""
+    import re
+    code = re.sub(r"[^A-Za-z0-9]", "", text or "").upper()[:16]
+    return code[:4] + "-" + code[4:] if len(code) == 8 else code
 
 
 class Connection(QtCore.QObject):
@@ -210,6 +220,7 @@ class Connection(QtCore.QObject):
         self.pending = bool(answer.get("pending"))
         if self.pending:
             return                  # known to Talio, not approved yet: nothing to apply
+        self.note_place(answer.get("place"), bool(answer.get("joined")))
         del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
         del self.plays[:answer.get("_sent_plays", 0)]
         config = answer.get("config")
@@ -221,6 +232,29 @@ class Connection(QtCore.QObject):
         poll = answer.get("poll_seconds")
         if isinstance(poll, int) and 10 <= poll <= 3600 and self.timer.interval() != poll * 1000:
             self.timer.start(poll * 1000)
+
+    def note_place(self, place, joined=False):
+        """The business and location Talio has for this zone (each business in its own box, 8 Dec 2026): T-Play
+        shows the same names, so the computer and Talio never disagree."""
+        if not isinstance(place, dict):
+            return
+        s, changed = self.window.settings, False
+        for key, name in (("business_name", "business"), ("outlet_name", "location")):
+            value = place.get(name)
+            if isinstance(value, str) and value.strip() and len(value) < 200 and s[key] != value.strip():
+                s[key] = value.strip()
+                changed = True
+        if joined and not s["setup_done"]:
+            s["setup_done"] = True
+            changed = True
+        if changed:
+            try:
+                s.save()
+            except OSError:
+                pass
+            refresh = getattr(self.window, "show_place", None)
+            if refresh:
+                refresh()
 
     def run(self, command):
         action, value, ident = str(command.get("action", "")), command.get("value"), command.get("id")
@@ -252,7 +286,8 @@ class Connection(QtCore.QObject):
         if not s["talio_token"]:
             return "Joining Talio…"
         if self.pending and not self.last_error:
-            return "Waiting for approval in Talio (T-Play Controller › Players)"
+            return ("Waiting for approval in Talio (T-Play Controller › Locations & players). Or type the location's "
+                    "join code here.")
         if self.last_error:
             return self.last_error
         if self.last_ok is None:

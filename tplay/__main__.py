@@ -158,6 +158,13 @@ def main(argv=None):
         return 0  # This zone's T-Play is already running; its window has been brought to the front.
     if zone:
         settings["zone_name"] = zone
+        if not settings["setup_done"]:
+            # A new zone window plays for the same business and location as the main window, and joins Talio the same
+            # way (with the location's join code when the main window has one), instead of reporting no business.
+            main = Settings(zones.zone_dir(""))
+            for key in ("business_type", "business_name", "outlet_name", "talio_on", "talio_url", "talio_join_code"):
+                settings[key] = main[key]
+            settings["setup_done"] = bool(main["setup_done"])
         settings.save()   # so the zone is listed in Settings > Zones on this computer
     else:
         # After an update, start again every zone that was running before it. If only zones were

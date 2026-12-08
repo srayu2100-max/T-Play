@@ -264,3 +264,33 @@ def test_tests_and_app_checks_never_reach_the_real_talio(monkeypatch):
     with pytest.raises(ConnectionError):
         talio.sync(talio.DEFAULT_URL, "tok", {})
     assert opened == []
+
+
+def test_a_join_code_joins_the_location_and_takes_its_names(qapp, tmp_path):
+    """Each business in its own box (8 Dec 2026): the location's join code is sent, and the business and location
+    names Talio has for the zone are shown in T-Play too."""
+    assert talio.clean_code(" k7qf 2m9x ") == "K7QF-2M9X"
+    fake = FakeTalio({"commands": [], "joined": {"business": "Riverside Hotel", "location": "Main building"},
+                      "place": {"business": "Riverside Hotel", "location": "Main building"}})
+    win = make_window(tmp_path, "Pool")
+    try:
+        win.settings.update({"talio_token": "", "talio_url": fake.url, "talio_join_code": "K7QF-2M9X",
+                             "business_name": "typed by hand", "outlet_name": "", "setup_done": False})
+        win.talio.restart()
+        assert wait(lambda: len(fake.received) >= 1 and win.settings["business_name"] == "Riverside Hotel")
+        assert fake.received[0]["device"]["join_code"] == "K7QF-2M9X"
+        assert win.settings["outlet_name"] == "Main building" and win.settings["setup_done"] is True
+        assert Settings(win.settings.directory)["business_name"] == "Riverside Hotel"      # saved
+    finally:
+        win.quitting = True
+        win.talio.timer.stop()
+        win.control.close()
+        win.close()
+        fake.close()
+
+
+def test_no_join_code_is_sent_without_one(tmp_path):
+    s = Settings(str(tmp_path))
+    assert "join_code" not in talio.device_info(s, "Lobby")
+    s["talio_join_code"] = "ABCD-EFGH"
+    assert talio.device_info(s, "Lobby")["join_code"] == "ABCD-EFGH"

@@ -178,6 +178,19 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 | `stream_delay_minutes` | 2–120 minutes behind (3 by default) |
 | `stream_quality` | "best", "auto" or "low" |
 | `stream_low_links` | {stream link: its low-data link}, http(s) only |
+| `stream_buffer_s` | 0–120: live streams play this many seconds behind live from a buffer in memory, so shorter drops are never heard (30 by default, 0 = off; nothing is saved on disk) |
+
+### Join codes and the zone's place (0.5.0)
+
+`device.join_code` (optional) is a location's join code from Talio › T-Play › Locations & players, e.g. `K7QF-2M9X`.
+With it, a T-Play whose device key Talio does not know yet becomes a zone of that location at once, already
+approved. A wrong code is answered `403` with `"join_error": true`.
+
+Every answer to an approved zone holds `place`: `{"business": "Riverside Hotel", "location": "Main building"}`.
+T-Play shows these names (its business name and outlet follow Talio). The first answer after joining with a code
+also holds `joined` with the same two names.
+
+The `status` also holds `smooth`: `{"on", "seconds", "playing", "state", "depth", "drops_hour"}` for the buffer.
 
 New commands: `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
 

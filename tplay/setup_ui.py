@@ -65,6 +65,13 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         form.setVerticalSpacing(10)
         form.addRow(label("Business name", "soft"), self.business_name)
         form.addRow(self.place_label, self.place_name)
+        # The location's join code from Talio (8 Dec 2026): with it this computer joins that location at once, already
+        # approved, and takes the business and location names from Talio.
+        self.join_code = QtWidgets.QLineEdit(settings["talio_join_code"])
+        self.join_code.setPlaceholderText("e.g. K7QF-2M9X (optional)")
+        self.join_code.setToolTip("From Talio › T-Play › Locations & players. Leave empty to set up by hand.")
+        form.addRow(label("Join code from Talio", "soft"), self.join_code)
+        self.join_code.textChanged.connect(lambda _t: self.update_form())
 
         self.done_button = text_button("Start using T-Play" if first else "Save", primary=True)
         self.done_button.clicked.connect(self.save)
@@ -101,6 +108,8 @@ class BusinessSetupDialog(QtWidgets.QDialog):
 
     def update_form(self):
         kind = self.kind()
+        if not kind and self.join_code.text().strip():
+            kind = business.DEFAULT        # a join code is enough: Talio knows the business
         place = business.place(kind or business.DEFAULT, capital=True)
         self.place_label.setText("This %s's name" % place.lower())
         self.place_name.setPlaceholderText({"hotel": "e.g. Main hotel", "retail": "e.g. Central store",
@@ -113,9 +122,14 @@ class BusinessSetupDialog(QtWidgets.QDialog):
 
     def save(self):
         s = self.settings
-        s["business_type"] = self.kind()
+        s["business_type"] = self.kind() or (business.DEFAULT if self.join_code.text().strip() else "")
         s["business_name"] = self.business_name.text().strip()
         s["outlet_name"] = self.place_name.text().strip()
+        from .talio import clean_code
+        code = clean_code(self.join_code.text())
+        if code:
+            s["talio_join_code"] = code
+            s["talio_on"] = True
         s["setup_done"] = True
         if self.start_with_computer is not None and self.start_with_computer.isChecked():
             starter = getattr(self.parent(), "set_startup", None)

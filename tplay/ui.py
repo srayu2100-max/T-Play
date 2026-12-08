@@ -156,6 +156,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_delay = False           # playing a live stream a few minutes behind, from the recording
         self.delay_off_until = 0.0      # delay mode failed: play the stream directly until then
         self.delay_server = None
+        self.smooth_server = None      # live streams through a buffer in memory (smooth.py)
+        self.smooth_link = ""          # the station played through it now
         self.backup_of = None           # (queue, current) to go back to when the stream answers again
         self.seeking = False
         self.widget = None
@@ -1217,6 +1219,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.played_source = source
             elif self.is_live(track):
                 source = self.stream_link(track.source)
+                self.smooth_link = ""
+                from . import smooth
+                if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH"):
+                    # Through T-Play's buffer in memory: drops shorter than it are never heard (8 Dec 2026).
+                    if self.smooth_server is None:
+                        self.smooth_server = smooth.SmoothServer()
+                    self.smooth_link = source
+                    source = self.smooth_server.url(source, self.settings["stream_buffer_s"])
                 self.played_source = source
             self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
         self.update_recording()
@@ -2102,6 +2112,11 @@ class MainWindow(QtWidgets.QMainWindow):
                             "kbps": info["kbps"], "drops_hour": info["drops_hour"], "drops_today": info["drops_today"],
                             "low_data": bool(live_url and info["link"] and info["link"] != live_url)}
         status["recording_line"] = self.recording_line()
+        smooth_info = self.smooth_server.info(self.smooth_link) if self.smooth_server and self.smooth_link else None
+        status["smooth"] = {"on": bool(s["stream_buffer_s"]), "seconds": s["stream_buffer_s"],
+                            "playing": bool(smooth_info) and not self.on_delay and not self.on_backup,
+                            "state": (smooth_info or {}).get("state", ""), "depth": (smooth_info or {}).get("depth", 0),
+                            "drops_hour": (smooth_info or {}).get("drops_hour", 0)}
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -2265,6 +2280,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.tray:
             self.tray.hide()
         self.player.stop()
+        if self.smooth_server is not None:
+            self.smooth_server.close()
+            self.smooth_server = None
         if self.widget:
             self.widget.close()
         super().closeEvent(event)
@@ -2563,6 +2581,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_token.setEchoMode(QtWidgets.QLineEdit.Password)
         self.talio_token.setPlaceholderText("Made by T-Play when it joins")
         self.talio_token.setMaximumWidth(320)
+        self.talio_code = QtWidgets.QLineEdit(settings["talio_join_code"])
+        self.talio_code.setPlaceholderText("e.g. K7QF-2M9X")
+        self.talio_code.setMaximumWidth(200)
+        self.talio_code.setAccessibleName("Join code from Talio")
         connection = getattr(parent, "talio", None)
         self.talio_state = label(connection.describe() if connection else "Off", "soft", word_wrap=True)
         talio_now = text_button("Connect now")
@@ -2647,6 +2669,14 @@ class SettingsDialog(QtWidgets.QDialog):
         self.delay_minutes.setSuffix(" minutes behind")
         self.delay_minutes.setValue(settings["stream_delay_minutes"])
         self.delay_minutes.setFixedWidth(170)
+        self.buffer_s = QtWidgets.QComboBox()
+        self.buffer_s.setAccessibleName("Smooth live streams")
+        for seconds, text in ((0, "Off: play live"), (15, "15 seconds behind live"), (30, "30 seconds behind live"),
+                              (60, "1 minute behind live"), (120, "2 minutes behind live")):
+            self.buffer_s.addItem(text, seconds)
+        if self.buffer_s.findData(settings["stream_buffer_s"]) < 0:
+            self.buffer_s.addItem("%d seconds behind live" % settings["stream_buffer_s"], settings["stream_buffer_s"])
+        self.buffer_s.setCurrentIndex(self.buffer_s.findData(settings["stream_buffer_s"]))
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2743,6 +2773,10 @@ class SettingsDialog(QtWidgets.QDialog):
                              note="Talio can then set playlists, play links, the schedule and volume limits, and "
                                   "play, pause or change music from anywhere. Only outgoing connections: no ports "
                                   "to open, no VPN."),
+                         row("Join code", self.talio_code,
+                             note="From Talio › T-Play › Locations & players. With it this %s joins that location at "
+                                  "once, already approved, and takes its business and location names from Talio."
+                                  % ("zone" if settings["zone_name"] else "window")),
                          row("Device key", self.talio_token,
                              note="Made by T-Play itself: this zone joins Talio and waits until an administrator "
                                   "approves it (T-Play Controller › Players). Kept on this computer, never exported."),
@@ -2819,7 +2853,13 @@ class SettingsDialog(QtWidgets.QDialog):
                     row("Microphone", self.noise_device),
                     row("Turn up by at most", self.noise_range, note="Never above the volume limit."),
                     spacing=0)
-        stream_backup = vbox(label("OFFLINE BACKUP FOR LIVE STREAMS", "section"),
+        stream_backup = vbox(label("SMOOTH LIVE STREAMS", "section"),
+                             row("Buffer", self.buffer_s,
+                                 note="For an unstable internet. T-Play keeps the last part of the live stream in memory "
+                                      "and plays it this far behind live: when the internet drops, the music goes on "
+                                      "from memory while T-Play reconnects. Drops shorter than this are never heard. "
+                                      "Nothing is saved on the computer. A new stream starts after this many seconds."),
+                             label("OFFLINE BACKUP FOR LIVE STREAMS", "section"),
                              row("My licence for this stream allows recording and replaying it: record it, and play "
                                  "the recording when the internet drops", self.backup_on,
                                  note="Goes back to the live stream as soon as the internet returns. The recording is "
@@ -2935,14 +2975,25 @@ class SettingsDialog(QtWidgets.QDialog):
         if not self.talio_token.text().strip():
             import secrets
             self.talio_token.setText("tp_" + secrets.token_urlsafe(32))
-        body = {"device": talio.device_info(self.settings, self.zone), "test": True,
+        info = talio.device_info(self.settings, self.zone)
+        code = talio.clean_code(self.talio_code.text())
+        if code:
+            info["join_code"] = code
+        else:
+            info.pop("join_code", None)
+        body = {"device": info, "test": True,
                 "status": window.control_status() if hasattr(window, "control_status") else {}, "results": [],
                 "alerts": [], "config_version": ""}
         url, token = self.talio_url.text().strip(), self.talio_token.text().strip()
         try:
             answer = call_waiting(lambda: talio.sync(url, token, body), timeout=30)
-            self.talio_state.setText("Joined: waiting for approval in Talio (T-Play Controller › Players). Press Done."
-                                     if answer.get("pending") else "Connected. Press Done to keep the connection on.")
+            place = answer.get("place") or {}
+            self.talio_state.setText("Joined: waiting for approval in Talio (T-Play Controller › Locations & players). "
+                                     "Press Done." if answer.get("pending") else
+                                     "Connected to %s. Press Done to keep the connection on." % " · ".join(
+                                         x for x in (place.get("business"), place.get("location")) if x)
+                                     if (place.get("business") or place.get("location")) else
+                                     "Connected. Press Done to keep the connection on.")
         except Exception as error:
             self.talio_state.setText(str(error))
 
@@ -3135,6 +3186,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
         s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["stream_delay_on"], s["stream_delay_minutes"] = self.delay_on.isChecked(), self.delay_minutes.value()
+        s["stream_buffer_s"] = self.buffer_s.currentData()
         s["stream_quality"] = self.quality.currentData()
         links = dict(s["stream_low_links"] or {})
         for url, field in self.low_links.items():
@@ -3162,6 +3214,8 @@ class SettingsDialog(QtWidgets.QDialog):
         s["level_loudness"] = self.level.isChecked()
         s["talio_on"] = self.talio_on.isChecked()
         s["talio_token"] = self.talio_token.text().strip()
+        from .talio import clean_code
+        s["talio_join_code"] = clean_code(self.talio_code.text())
         s["talio_url"] = self.talio_url.text().strip() or s["talio_url"]
         s["max_volume"] = self.max_volume.value()
         s["crossfade_s"] = self.crossfade.value()

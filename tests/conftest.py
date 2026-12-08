@@ -4,6 +4,7 @@ import pytest
 
 # For the whole test run, not only inside each test: windows a test leaves open must never join the real Talio.
 os.environ["TPLAY_NO_TALIO"] = "1"
+os.environ["TPLAY_NO_SMOOTH"] = "1"     # older tests check the player opens the station link itself; test_smooth tests the buffer
 
 
 @pytest.fixture(autouse=True)

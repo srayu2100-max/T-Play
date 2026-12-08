@@ -67,6 +67,8 @@ DEFAULTS = {
     "stream_low_links": {},       # a stream's low-data link (lower kbit/s, same format), by the stream's own link
     "stream_delay_on": False,     # delay mode: play live streams a few minutes behind, from the recording
     "stream_delay_minutes": 3,    # how far behind (2-120): drops shorter than this are never heard
+    "stream_buffer_s": 30,        # live streams play this many seconds behind, from memory: shorter drops are never
+                                  # heard (0 = off; nothing is saved on disk, so no licence question; 8 Dec 2026)
     "noise_on": False,            # follow the room's noise with a microphone
     "noise_device": "",
     "noise_range": 15,            # at most this many volume points up or down
@@ -74,6 +76,7 @@ DEFAULTS = {
     "talio_url": "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay",
     "talio_token": "",            # this zone's device token from Talio (never exported)
     "talio_config_version": "",   # the last settings version received from Talio
+    "talio_join_code": "",        # the location's join code from Talio: joins that location at once, already approved
 }
 
 
@@ -94,7 +97,8 @@ def config_dir():
 PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "announcements")
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
-                "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version")
+                "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
+                "talio_join_code")
 
 
 def accepts(key, value):
