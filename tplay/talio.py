@@ -84,6 +84,10 @@ def sync(url, token, body, timeout=20):
     """One round trip. Returns Talio's answer (a dict). Raises with a plain reason."""
     if (url or "").strip().rstrip("/") == OLD_DEFAULT_URL:
         url = DEFAULT_URL
+    if os.environ.get("TPLAY_NO_TALIO") and secure(url).rstrip("/") == DEFAULT_URL:
+        # Every call to Talio passes here: tests and checks of the built app never reach the real Talio, whatever
+        # button or window they use (build machines kept joining it, 8 Dec 2026).
+        raise ConnectionError("Talio is not used during tests and checks of the app.")
     request = urllib.request.Request(secure(url).rstrip("/") + "/sync", data=json.dumps(body).encode("utf-8"),
                                      headers={"Authorization": "Bearer " + token,
                                               "Content-Type": "application/json",
@@ -124,6 +128,8 @@ class Connection(QtCore.QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self.no_talio = bool(os.environ.get("TPLAY_NO_TALIO"))    # a test or a check of the app, from the start
+        self.ever_synced = False    # Talio has answered this zone at least once
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.sync_now)
         self.answered.connect(self.on_answer)
@@ -145,7 +151,11 @@ class Connection(QtCore.QObject):
     def blocked(self):
         """Tests (and the built app's own checks) never join the real Talio."""
         s = self.window.settings
-        return bool(os.environ.get("TPLAY_NO_TALIO")) and secure(s["talio_url"]).rstrip("/") in (DEFAULT_URL, OLD_DEFAULT_URL)
+        # Remembered from the first look: a window left open after a test ends must not join when the test's
+        # setting is taken away (that is how build machines kept joining Talio, 8 Dec 2026).
+        if os.environ.get("TPLAY_NO_TALIO"):
+            self.no_talio = True
+        return getattr(self, "no_talio", False) and secure(s["talio_url"]).rstrip("/") in (DEFAULT_URL, OLD_DEFAULT_URL)
 
     def restart(self):
         self.timer.stop()
@@ -196,6 +206,7 @@ class Connection(QtCore.QObject):
             return
         self.last_error = ""
         self.last_ok = QtCore.QDateTime.currentDateTime()
+        self.ever_synced = True
         self.pending = bool(answer.get("pending"))
         if self.pending:
             return                  # known to Talio, not approved yet: nothing to apply
@@ -225,7 +236,9 @@ class Connection(QtCore.QObject):
         """Tell Talio this zone is being closed on purpose, so it is not reported as a fault."""
         s = self.window.settings
         self.timer.stop()
-        if not (s["talio_on"] and s["talio_token"] and s["talio_url"]):
+        # Only a zone that has already reached Talio says goodbye: a closing window never joins by it (test windows
+        # and the built app's checks did, 8 Dec 2026), and tests and checks never talk to the real Talio at all.
+        if not (s["talio_on"] and s["talio_token"] and s["talio_url"]) or self.blocked() or not self.ever_synced:
             return
         try:
             sync(s["talio_url"], s["talio_token"], self.body("shutdown"), timeout=3)

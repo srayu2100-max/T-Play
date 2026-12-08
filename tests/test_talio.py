@@ -159,6 +159,7 @@ def test_old_default_address_goes_to_the_real_one(monkeypatch):
             seen.append(req.full_url)
             raise OSError("stop")
     monkeypatch.setattr(talio.urllib.request, "build_opener", lambda *a: Opener())
+    monkeypatch.delenv("TPLAY_NO_TALIO")              # nothing leaves: the opener above stops it
     try:
         talio.sync(talio.OLD_DEFAULT_URL, "tok", {})
     except Exception:
@@ -255,3 +256,11 @@ def test_talio_controls_everything_in_the_app_but_not_the_computer(qapp, tmp_pat
 def talio_track(source, title):
     from tplay.ui import Track
     return Track(source, title)
+
+
+def test_tests_and_app_checks_never_reach_the_real_talio(monkeypatch):
+    opened = []
+    monkeypatch.setattr(talio.urllib.request, "build_opener", lambda *a: opened.append(1))
+    with pytest.raises(ConnectionError):
+        talio.sync(talio.DEFAULT_URL, "tok", {})
+    assert opened == []

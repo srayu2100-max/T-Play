@@ -1,4 +1,9 @@
+import os
+
 import pytest
+
+# For the whole test run, not only inside each test: windows a test leaves open must never join the real Talio.
+os.environ["TPLAY_NO_TALIO"] = "1"
 
 
 @pytest.fixture(autouse=True)
