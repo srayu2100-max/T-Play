@@ -509,7 +509,7 @@ def test_automatic_update_downloads_installs_and_restarts(window, monkeypatch, t
     from tplay import updater
     calls = []
     monkeypatch.setattr(updater, "install_kind", lambda *a, **k: "folder")
-    monkeypatch.setattr(updater, "download", lambda update, folder, progress=None: str(tmp_path / update.name))
+    monkeypatch.setattr(updater, "download", lambda update, folder, progress=None, **_k: str(tmp_path / update.name))
     monkeypatch.setattr(updater, "install", lambda path, **k: calls.append((path, k.get("relaunch"))))
     monkeypatch.setattr(window, "quit", lambda: calls.append("quit"))
     window.play_index(0)
@@ -619,7 +619,7 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
     upd = updater.Update("9.9.9", "https://github.com/x", "T-Play-Windows-Setup.exe", size, "", "https://github.com/x")
     go = threading.Event()
 
-    def slow_download(update, folder, progress=None):
+    def slow_download(update, folder, progress=None, **_k):
         for pct in (0, 25, 50):
             progress(pct, size * pct // 100, size)
         go.wait(5)
