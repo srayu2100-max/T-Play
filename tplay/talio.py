@@ -34,12 +34,13 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "business_type", "business_name", "zone_alerts", "play_log", "announcements",
                "offline", "cache_limit_gb", "download_ahead", "repeat", "shuffle", "auto_update", "autoplay_on_start",
                "noise_on", "noise_range", "remote_on", "email_on", "email_to", "daily_report_on", "daily_report_time",
-               "audio_output", "audio_output_name")
+               "audio_output", "audio_output_name", "stream_backup_on", "stream_backup_hours")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track")
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
 RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
-          "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40)}
+          "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40),
+          "stream_backup_hours": (1, 24)}
 
 
 def clean_config(values):

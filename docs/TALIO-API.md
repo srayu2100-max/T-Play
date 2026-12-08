@@ -172,10 +172,13 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 | `cache_limit_gb` (1–500), `download_ahead` (0–20), `noise_range` (0–40) | whole number |
 | `email_to`, `audio_output`, `audio_output_name` | text |
 | `daily_report_time` | "HH:MM" |
+| `stream_backup_on` | true/false: record live streams and play the recording when the internet drops (only where the licence allows it) |
+| `stream_backup_hours` | 1–24 hours kept |
 
 New commands: `shuffle` and `repeat` (value true/false), `play_track` (value: position in the queue, from 0).
 
 The `status` each zone reports now also holds `shuffle`, `repeat`, `queue` (up to 300 songs: title, artist, live),
 `queue_size`, `current`, `outputs` (`[id, name]` of each sound output), `remote` (`on`, `pins`, `link`),
-`email_ready`, `start_at_login`, and `settings`: the current value on the computer of every key Talio can set (the
+`email_ready`, `start_at_login`, `backup` (`on`, `state`: off / recording / offline / unsupported, `playing`,
+`saved_minutes`), and `settings`: the current value on the computer of every key Talio can set (the
 playlists are left out when they are very large).

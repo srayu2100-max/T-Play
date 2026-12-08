@@ -21,8 +21,9 @@ class FakePlayer:
         self.played = []
         self.state = "playing"
 
-    def play(self, source, fade_ms=0, gain=1.0):
+    def play(self, source, fade_ms=0, gain=1.0, data=None):
         self.played.append(source)
+        self.data = data
         self.fades = getattr(self, "fades", []) + [fade_ms]
         self.gains = getattr(self, "gains", []) + [gain]
         self.state = "playing"

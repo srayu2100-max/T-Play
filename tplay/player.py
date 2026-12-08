@@ -32,6 +32,7 @@ class Player:
         self._gain = 1.0            # loudness levelling for the current song (1.0 = as it is)
         self._duck = 1.0            # lowered during an announcement
         self._device = None
+        self._buffers = {}          # a recorded piece played from memory, per deck
         if not self.available:
             return
         self._decks = [self._new_deck(), self._new_deck()]
@@ -95,8 +96,9 @@ class Player:
     def _url(source):
         return QtCore.QUrl(engine_url(source)) if "://" in source else QtCore.QUrl.fromLocalFile(source)
 
-    def play(self, source, fade_ms=0, gain=1.0):
-        """Play source. With fade_ms, the song playing now fades out while this one fades in."""
+    def play(self, source, fade_ms=0, gain=1.0, data=None):
+        """Play source. With fade_ms, the song playing now fades out while this one fades in.
+        data: the sound itself (bytes) instead of a file or link; source is then only a name such as "x.mp3"."""
         if not self.available:
             return False
         if fade_ms > 0 and self.is_playing():
@@ -116,7 +118,15 @@ class Player:
         # Clear first: Qt ignores setSource() with the link it already has, so without this a
         # reconnect to the same stream after it failed or ended would never really reconnect.
         self._player.setSource(QtCore.QUrl())
-        self._player.setSource(self._url(source))
+        if data is not None:
+            buffer = QtCore.QBuffer()
+            buffer.setData(QtCore.QByteArray(data))
+            buffer.open(QtCore.QIODevice.ReadOnly)
+            self._buffers[id(self._player)] = buffer        # kept alive while this deck plays it
+            self._player.setSourceDevice(buffer, QtCore.QUrl(source))
+        else:
+            self._buffers.pop(id(self._player), None)
+            self._player.setSource(self._url(source))
         self._player.play()
         return True
 

@@ -8,6 +8,7 @@ Now playing view.
 
 import datetime as dt
 import os
+import time
 import random
 import sys
 import threading
@@ -147,6 +148,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.active = False       # a track has been handed to the player
         self.errors_in_row = 0
         self.on_fallback = False
+        self.on_backup = False          # playing the offline backup of a live stream
+        self.backup_of = None           # (queue, current) to go back to when the stream answers again
         self.seeking = False
         self.widget = None
         self.played_source = ""   # what was handed to the player (file path or link)
@@ -217,6 +220,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.announce_checked = self.clock()           # announcements due after this moment play
         from .noise import NoiseFollower
         self.noise = NoiseFollower(self)
+        from . import streambackup
+        self.recorder = streambackup.Recorder(os.path.join(settings.directory, "stream-backup"), self)
+        self.recorder.changed.connect(self.on_recorder)
+
         self.noise.offset_changed.connect(self.on_noise)
         QtCore.QTimer.singleShot(1000, self.restart_noise)
         self.jingle_timer = QtCore.QTimer(self)       # scheduled announcements (not the network one)
@@ -855,8 +862,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.buffer_icon.setVisible(bool(text))
 
     def save_queue(self):
-        self.settings["queue"] = [asdict(track) for track in self.queue]
-        self.settings["current"] = self.current
+        queue, current = self.backup_of if self.on_backup and self.backup_of else (self.queue, self.current)
+        self.settings["queue"] = [asdict(track) for track in queue]
+        self.settings["current"] = current
         try:
             self.settings.save()
         except OSError:
@@ -1134,6 +1142,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.now_song = ""
         track = self.queue[self.current]
         source = track.source
+        if self.on_backup and not source.startswith("tplay-backup:"):
+            self.on_backup, self.backup_of = False, None        # other music was chosen: the backup is over
         if is_downloadable(track) and self.cache.has(source):
             self.cache.touch(source)
             source = self.cache.path_for(source)
@@ -1143,7 +1153,20 @@ class MainWindow(QtWidgets.QMainWindow):
         fade_ms = crossfade * 1000 if (fade and crossfade and not was_live and not self.is_live(track)
                                        and self.active and self.player.is_playing()) else 0
         self.plays += 1                 # each start counts, so a crossfade begins once per song
-        self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
+        from . import streambackup
+        if streambackup.is_backup(source):
+            piece = self.open_backup_piece(source)
+            if piece is None:
+                self.active = False
+                self.handle_error()
+                return
+            header, audio = piece
+            self.active = self.player.play("backup" + streambackup.extension_for(header.get("mime", "")),
+                                           fade_ms=0, data=audio)
+            reason = "offline backup"
+        else:
+            self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
+        self.update_recording()
         if self.active:
             self.log_play(track, reason)
         self.measure_ahead()
@@ -1161,7 +1184,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def gain_for(self, source):
         from .loudness import gain_for
-        if not self.settings["level_loudness"] or "://" in source:
+        if not self.settings["level_loudness"] or "://" in source or source.startswith("tplay-backup:"):
             return 1.0
         return gain_for(self.loudness.level(source))
 
@@ -1173,8 +1196,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Measure the loudness of the song playing and the next few, in the background."""
         if not self.settings["level_loudness"] or not self.queue:
             return
-        paths = [self.played_source]
-        for step in range(1, 4):
+        paths = [self.played_source] if not self.on_backup else []
+        for step in range(1, 4 if not self.on_backup else 1):
             track = self.queue[(self.current + step) % len(self.queue)]
             source = track.source
             if is_downloadable(track) and self.cache.has(source):
@@ -1292,8 +1315,78 @@ class MainWindow(QtWidgets.QMainWindow):
             self.save_queue()
             self.refresh()
 
+    # ---- offline backup of live streams ----------------------------------------------------------------------
+
+    def update_recording(self):
+        """Record the live stream that plays (when switched on), and nothing else."""
+        if not hasattr(self, "recorder"):
+            return
+        track = self.queue[self.current] if self.queue and 0 <= self.current < len(self.queue) else None
+        if self.on_backup and self.backup_of:
+            queue, current = self.backup_of
+            track = queue[current] if queue and 0 <= current < len(queue) else None
+        live = track is not None and self.is_live(track) and (self.active or self.retry_timer.isActive() or self.on_backup)
+        if self.settings["stream_backup_on"] and live:
+            self.recorder.record(track.source, self.settings["stream_backup_hours"])
+        else:
+            self.recorder.stop()
+
+    def backup_folder(self):
+        return os.path.join(self.settings.directory, "stream-backup")
+
+    def open_backup_piece(self, source):
+        from . import streambackup
+        try:
+            with open(streambackup.path_of(source), "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        return streambackup.unseal(streambackup.computer_key(self.backup_folder()), data)
+
+    def start_backup(self):
+        """The live stream is lost: play its recording, if there is one. True if it started."""
+        from . import streambackup
+        if self.on_backup or not self.settings["stream_backup_on"] or not self.queue:
+            return False
+        if self.recorder.state == "recording" and self.recorder.url == self.queue[self.current].source:
+            return False                # the stream still answers: only the player stumbled, so reconnect
+        live = self.queue[self.current]
+        found = streambackup.pieces(self.backup_folder(), live.source)
+        if not found:
+            return False
+        name = live.title or "Live stream"
+        tracks = [Track(streambackup.queue_source(path), "Offline backup · %s · recorded %s"
+                        % (name, time.strftime("%H:%M", time.localtime(start)))) for start, path in found]
+        self.backup_of = (self.queue, self.current)
+        self.on_backup = True
+        self.queue, self.current = tracks, 0
+        self.statusBar().showMessage("No internet: playing the offline backup of %s. It goes back to the live "
+                                     "stream when the internet returns." % name, 20000)
+        self.play_index(0, reason="offline backup")
+        return True
+
+    def stop_backup(self, play_live=True):
+        if not self.on_backup:
+            return
+        queue, current = self.backup_of or ([], 0)
+        self.on_backup, self.backup_of = False, None
+        self.queue, self.current = queue, current
+        self.retry_delay = 2
+        if play_live and self.queue:
+            self.statusBar().showMessage("The internet is back: live stream again.", 10000)
+            self.play_index(self.current)
+        else:
+            self.save_queue()
+            self.refresh()
+
+    def on_recorder(self, state):
+        if state == "recording" and self.on_backup:
+            self.stop_backup()
+
     def retry_stream(self):
         """A live stream dropped or would not connect: try the same stream again, waiting longer each time."""
+        if self.start_backup():
+            return
         reason = self.player.error_text() or ("The stream ended." if self.player.ended() else "")
         self.player.stop()
         self.active = False
@@ -1351,7 +1444,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return random.choice([i for i in range(count) if i != self.current])
         if self.current + 1 < count:
             return self.current + 1
-        return 0 if (self.settings["repeat"] or not auto) else None
+        return 0 if (self.settings["repeat"] or not auto or self.on_backup) else None
 
     def next_track(self, auto=False, fade=None):
         index = self.next_index(auto)
@@ -1494,6 +1587,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
             self.restart_noise()
+            self.update_recording()
+            if not self.settings["stream_backup_on"]:
+                self.stop_backup()
             if talio:
                 self.talio.restart()
             self.zones_page.update_watch()
@@ -1729,7 +1825,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 streams.setdefault(queued.source, queued.title)
         return {"zone": self.zone or "Main", "outlet": self.settings["outlet_name"], "version": __version__,
                 "state": state, "title": title, "artist": artist,
-                "kind": ("stream" if track and self.is_live(track) else "playlist") if track else "",
+                "kind": ("backup" if self.on_backup else "stream" if track and self.is_live(track) else "playlist") if track else "",
                 "volume": self.volume.value(), "max_volume": self.settings["max_volume"],
                 "muted": self.volume_before_mute is not None,
                 "shuffle": bool(self.settings["shuffle"]), "repeat": bool(self.settings["repeat"]),
@@ -1846,6 +1942,10 @@ class MainWindow(QtWidgets.QMainWindow):
         s = self.settings
         status["remote"] = {"on": bool(s["remote_on"]), "pins": bool(s["staff_pin"] or s["manager_pin"]),
                             "link": self.remote_link()}
+        from . import streambackup
+        live_url = self.recorder.url
+        status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
+                            "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0}
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         settings = {key: s[key] for key in CONFIG_KEYS}
@@ -2328,6 +2428,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.noise_range.setSuffix(" points")
         self.noise_range.setValue(settings["noise_range"])
         self.noise_range.setFixedWidth(110)
+        self.backup_on = QtWidgets.QCheckBox()
+        self.backup_on.setChecked(settings["stream_backup_on"])
+        self.backup_hours = QtWidgets.QSpinBox()
+        self.backup_hours.setRange(1, 24)
+        self.backup_hours.setSuffix(" hours")
+        self.backup_hours.setValue(settings["stream_backup_hours"])
+        self.backup_hours.setFixedWidth(110)
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2500,6 +2607,14 @@ class SettingsDialog(QtWidgets.QDialog):
                     row("Microphone", self.noise_device),
                     row("Turn up by at most", self.noise_range, note="Never above the volume limit."),
                     spacing=0)
+        stream_backup = vbox(label("OFFLINE BACKUP FOR LIVE STREAMS", "section"),
+                             row("My licence for this stream allows recording and replaying it: record it, and play "
+                                 "the recording when the internet drops", self.backup_on,
+                                 note="Goes back to the live stream as soon as the internet returns. The recording is "
+                                      "locked to T-Play on this computer: it does not play anywhere else and is never "
+                                      "exported. Plain internet-radio links only (not .m3u8 or udp)."),
+                             row("Keep the last", self.backup_hours, note="About 60 MB per hour at 128 kbit/s."),
+                             spacing=0)
         phone = vbox(label("PHONE REMOTE", "section"),
                      row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
                          note="Staff open a web page on a phone or tablet on the same Wi-Fi network. No app to "
@@ -2541,7 +2656,7 @@ class SettingsDialog(QtWidgets.QDialog):
         done.clicked.connect(self.accept)
         done.setDefault(True)
         content = QtWidgets.QWidget()
-        content.setLayout(vbox(business_box, talio_box, body, sound, room, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
+        content.setLayout(vbox(business_box, talio_box, body, sound, stream_backup, room, zone_box, control, phone, email, chats, offline, playback, updates, backup, spacing=20,
                                margins=(24, 24, 24, 8)))
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(content)
@@ -2758,6 +2873,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 return
         s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
+        s["stream_backup_on"], s["stream_backup_hours"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["noise_device"] = self.noise_device.currentData() or ""
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:
