@@ -168,3 +168,93 @@ def test_switched_off_means_no_recording_and_no_backup(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+# ---- delay mode -----------------------------------------------------------------------------------------------
+
+def make_pieces(base, url, starts, now=None):
+    key = sb.computer_key(base)
+    folder = sb.stream_folder(base, url)
+    os.makedirs(folder, exist_ok=True)
+    for start in starts:
+        with open(os.path.join(folder, "%d.tpb" % start), "wb") as f:
+            f.write(sb.seal(key, {"mime": "audio/mpeg", "seconds": 60, "start": start}, b"%d|" % start * 50))
+    return folder
+
+
+def test_delay_mode_plays_in_order_then_replays_then_returns_to_live():
+    now = 1_800_000_000
+    found = [(now - 60 * m, "p%d" % m) for m in (5, 4, 3, 2, 1)]
+    assert sb.DelayServer.start_piece(found, 3, now) == 2                      # the minute 3 minutes ago
+    i, mark, replay = sb.DelayServer.next_piece(found, now - 180, now - 180, False, 3, now)
+    assert found[i][0] == now - 120 and not replay                              # in order
+    i, mark, replay = sb.DelayServer.next_piece(found, now - 60, now - 60, False, 3, now)
+    assert i == 0 and replay and mark == now - 60                               # newest reached: replay from the oldest
+    i, mark, replay = sb.DelayServer.next_piece(found, now - 300, now - 60, True, 3, now)
+    assert found[i][0] == now - 240 and replay                                  # replaying in order
+    found.append((now, "p0"))                                                   # the internet is back
+    i, mark, replay = sb.DelayServer.next_piece(found, now - 240, now - 60, True, 3, now)
+    assert not replay and found[i][0] == now - 180                              # back to 3 minutes behind
+
+
+def test_the_delay_server_streams_the_recording_from_minutes_ago(tmp_path, monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(sb.DelayServer, "LEAD_S", 10_000)         # don't wait for real time in a test
+    url = "https://radio.example/stream"
+    now = int(time.time())
+    make_pieces(str(tmp_path), url, [now - 60 * m for m in (5, 4, 3, 2, 1)])
+    server = sb.DelayServer(str(tmp_path))
+    try:
+        local = server.url(url, 3)
+        assert local.startswith("http://127.0.0.1:") and local.endswith("/live.mp3")
+        with urllib.request.urlopen(local, timeout=10) as response:
+            assert response.headers["Content-Type"] == "audio/mpeg"
+            body = response.read(200 * 3 + 50)
+        starts = [int(x) for x in body.decode().split("|") if x]
+        assert starts[0] == now - 180 and now - 120 in starts                 # 3 minutes behind, then on in order
+        with pytest.raises(Exception):
+            urllib.request.urlopen(local.replace(server.token, "wrong"), timeout=5)   # only T-Play's own key
+    finally:
+        server.close()
+
+
+def test_with_delay_mode_the_stream_plays_from_the_recording(qapp, tmp_path):
+    win = make_window(tmp_path, "Bar")
+    try:
+        url = "http://radio.example/stream"
+        win.settings.update({"stream_backup_on": True, "stream_delay_on": True, "stream_delay_minutes": 3})
+        now = int(time.time())
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in (5, 4, 3, 2, 1)])
+        win.queue, win.current = [Track(url, "Bar radio")], 0
+        win.play_index(0)
+        assert win.on_delay and win.player.played[-1].startswith("http://127.0.0.1:")
+        assert win.talio_status()["delay"] == {"on": True, "playing": True, "minutes": 3}
+        win.retry_stream()                                      # if our own delayed stream ever stops
+        assert not win.on_delay and win.player.played[-1] == url
+        win.delay_off_until = 0
+        win.check_delay()                                       # half a minute later: back to delay mode
+        assert win.on_delay
+    finally:
+        win.recorder.stop()
+        if win.delay_server:
+            win.delay_server.close()
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_without_enough_recording_the_stream_plays_directly(qapp, tmp_path):
+    win = make_window(tmp_path, "Gym")
+    try:
+        url = "http://radio.example/stream"
+        win.settings.update({"stream_backup_on": True, "stream_delay_on": True, "stream_delay_minutes": 5})
+        now = int(time.time())
+        make_pieces(win.backup_folder(), url, [now - 60])        # only 1 minute recorded yet
+        win.queue, win.current = [Track(url, "Gym radio")], 0
+        win.play_index(0)
+        assert not win.on_delay and win.player.played[-1] == url
+    finally:
+        win.recorder.stop()
+        win.quitting = True
+        win.control.close()
+        win.close()

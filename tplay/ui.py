@@ -149,6 +149,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.errors_in_row = 0
         self.on_fallback = False
         self.on_backup = False          # playing the offline backup of a live stream
+        self.on_delay = False           # playing a live stream a few minutes behind, from the recording
+        self.delay_off_until = 0.0      # delay mode failed: play the stream directly until then
+        self.delay_server = None
         self.backup_of = None           # (queue, current) to go back to when the stream answers again
         self.seeking = False
         self.widget = None
@@ -160,6 +163,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.now_song = ""        # song a radio stream says is playing
         self.info_source = ""     # stream that now_song belongs to
         self.retry_delay = 3      # seconds before reconnecting a dropped stream; doubles to 60
+        self.delay_timer = QtCore.QTimer(self)          # a live stream moves to delay mode once enough is recorded
+        self.delay_timer.timeout.connect(self.check_delay)
+        self.delay_timer.start(30000)
         self.retry_timer = QtCore.QTimer(self)
         self.retry_timer.setSingleShot(True)
         self.retry_timer.timeout.connect(lambda: self.play_index(self.current))
@@ -1154,6 +1160,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                        and self.active and self.player.is_playing()) else 0
         self.plays += 1                 # each start counts, so a crossfade begins once per song
         from . import streambackup
+        self.on_delay = False
         if streambackup.is_backup(source):
             piece = self.open_backup_piece(source)
             if piece is None:
@@ -1165,6 +1172,10 @@ class MainWindow(QtWidgets.QMainWindow):
                                            fade_ms=0, data=audio)
             reason = "offline backup"
         else:
+            if self.is_live(track) and self.delay_ready(track.source):
+                source = self.delay_url(track.source)
+                self.on_delay = True
+                self.played_source = source
             self.active = self.player.play(source, fade_ms=fade_ms, gain=self.gain_for(source))
         self.update_recording()
         if self.active:
@@ -1383,8 +1394,57 @@ class MainWindow(QtWidgets.QMainWindow):
         if state == "recording" and self.on_backup:
             self.stop_backup()
 
+    # ---- delay mode -------------------------------------------------------------------------------------------
+
+    def delay_ready(self, url):
+        """Delay mode is on and there is enough fresh recording to play the stream that far behind."""
+        from . import streambackup
+        s = self.settings
+        if not (s["stream_backup_on"] and s["stream_delay_on"]) or time.time() < self.delay_off_until \
+                or not streambackup.can_record(url):
+            return False
+        found = streambackup.pieces(self.backup_folder(), url)
+        if not found:
+            return False
+        now, delay = time.time(), s["stream_delay_minutes"] * 60
+        if found[-1][0] < now - delay - 3 * streambackup.SEGMENT_S:
+            return self.retry_timer.isActive() or not self.player.is_playing()     # old recording: only when lost
+        recent = [start for start, _p in found if start >= now - delay - 2 * streambackup.SEGMENT_S]
+        return len(recent) * streambackup.SEGMENT_S >= delay - streambackup.SEGMENT_S
+
+    def delay_url(self, url):
+        from . import streambackup
+        if self.delay_server is None:
+            self.delay_server = streambackup.DelayServer(self.backup_folder())
+        found = streambackup.pieces(self.backup_folder(), url)
+        ext = ".mp3"
+        if found:
+            piece = self.open_backup_piece(streambackup.queue_source(found[-1][1]))
+            if piece:
+                ext = streambackup.extension_for(piece[0].get("mime", ""))
+        return self.delay_server.url(url, self.settings["stream_delay_minutes"], ext)
+
+    def check_delay(self):
+        """Every half minute: a live stream played directly moves to delay mode as soon as enough is recorded."""
+        if self.on_delay or self.on_backup or not self.active or not self.queue or not self.settings["stream_delay_on"]:
+            return
+        track = self.queue[self.current]
+        if self.is_live(track) and self.delay_ready(track.source):
+            self.statusBar().showMessage("Delay mode: the stream now plays %d minutes behind, so internet drops "
+                                         "are not heard." % self.settings["stream_delay_minutes"], 15000)
+            self.play_index(self.current, reason="delay mode")
+
     def retry_stream(self):
         """A live stream dropped or would not connect: try the same stream again, waiting longer each time."""
+        if self.on_delay:                    # our own delayed stream stopped: should not happen; play it directly
+            from . import applog
+            applog.write("delay mode stopped (%s); playing the stream directly for 5 minutes" % self.player.error_text())
+            self.on_delay, self.delay_off_until = False, time.time() + 300
+            self.play_index(self.current, reason="reconnect")
+            return
+        if self.queue and self.is_live(self.queue[self.current]) and self.delay_ready(self.queue[self.current].source):
+            self.play_index(self.current, reason="delay mode")      # internet trouble: carry on from the recording
+            return
         if self.start_backup():
             return
         reason = self.player.error_text() or ("The stream ended." if self.player.ended() else "")
@@ -1590,6 +1650,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.update_recording()
             if not self.settings["stream_backup_on"]:
                 self.stop_backup()
+            if self.on_delay and not (self.settings["stream_backup_on"] and self.settings["stream_delay_on"]):
+                self.play_index(self.current, reason="delay mode off")      # back to the stream itself
             if talio:
                 self.talio.restart()
             self.zones_page.update_watch()
@@ -1944,6 +2006,7 @@ class MainWindow(QtWidgets.QMainWindow):
                             "link": self.remote_link()}
         from . import streambackup
         live_url = self.recorder.url
+        status["delay"] = {"on": bool(s["stream_delay_on"]), "playing": self.on_delay, "minutes": s["stream_delay_minutes"]}
         status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
                             "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0}
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
@@ -2448,6 +2511,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.backup_hours.setSuffix(" minutes")
         self.backup_hours.setValue(settings["stream_backup_minutes"])
         self.backup_hours.setFixedWidth(130)
+        self.delay_on = QtWidgets.QCheckBox()
+        self.delay_on.setChecked(settings["stream_delay_on"])
+        self.delay_minutes = QtWidgets.QSpinBox()
+        self.delay_minutes.setRange(2, 30)
+        self.delay_minutes.setSuffix(" minutes behind")
+        self.delay_minutes.setValue(settings["stream_delay_minutes"])
+        self.delay_minutes.setFixedWidth(170)
         self.remote_on = QtWidgets.QCheckBox()
         self.remote_on.setChecked(settings["remote_on"])
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
@@ -2627,6 +2697,10 @@ class SettingsDialog(QtWidgets.QDialog):
                                       "locked to T-Play on this computer: it does not play anywhere else and is never "
                                       "exported. Plain internet-radio links only (not .m3u8 or udp)."),
                              row("Keep the last", self.backup_hours, note="700 minutes is about 11 hours 40 minutes: about 700 MB at 128 kbit/s."),
+                             row("Delay mode: play the stream a few minutes behind live, from the recording",
+                                 self.delay_on, note="For an unstable internet: drops shorter than the delay are "
+                                 "never heard, and longer ones carry on from the recording. Needs the recording on."),
+                             row("Play it", self.delay_minutes),
                              spacing=0)
         phone = vbox(label("PHONE REMOTE", "section"),
                      row("Control this %s from phones" % ("zone" if self.zone else "window"), self.remote_on,
@@ -2887,6 +2961,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
         s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
+        s["stream_delay_on"], s["stream_delay_minutes"] = self.delay_on.isChecked(), self.delay_minutes.value()
         s["noise_device"] = self.noise_device.currentData() or ""
         want_login = self.login.isChecked()
         if want_login != s["start_at_login"]:

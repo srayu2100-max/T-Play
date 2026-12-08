@@ -63,6 +63,8 @@ DEFAULTS = {
     "manager_pin": "",            # manager: everything, including music and the schedule switch
     "stream_backup_on": False,    # record live streams to play when the internet drops (licence must allow it)
     "stream_backup_minutes": 700, # minutes of each stream kept (owner: 700)
+    "stream_delay_on": False,     # delay mode: play live streams a few minutes behind, from the recording
+    "stream_delay_minutes": 3,    # how far behind (2-30): drops shorter than this are never heard
     "noise_on": False,            # follow the room's noise with a microphone
     "noise_device": "",
     "noise_range": 15,            # at most this many volume points up or down

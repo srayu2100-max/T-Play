@@ -16,6 +16,7 @@ Only plain internet-radio links (Icecast / Shoutcast, MP3 / AAC over http or htt
 import hashlib
 import hmac
 import http.client
+import http.server
 import json
 import os
 import platform
@@ -32,7 +33,7 @@ from PySide6 import QtCore
 from .net import ssl_context
 from .playlist import USER_AGENT
 
-SEGMENT_S = 300                 # one piece = 5 minutes
+SEGMENT_S = 60                  # one piece = 1 minute (short, so delay mode can stay only a few minutes behind)
 MAGIC = b"TPB1"
 SCHEME = "tplay-backup:"        # how a recorded piece appears in the queue
 MAX_META_INTERVAL = 256 * 1024
@@ -273,7 +274,18 @@ class Recorder(QtCore.QObject):
             self._set("recording")
             self.connected_since = time.time()
             audio, songs, start = bytearray(), [], time.time()
-            left = interval
+            try:
+                self._pump(response, interval, key, folder, url, mime, stop, audio, songs, start)
+            finally:
+                if len(self._audio) and time.time() - self._piece_start >= 5:     # keep what came before a drop
+                    self._save(key, folder, url, mime, self._piece_start, self._songs, bytes(self._audio))
+        finally:
+            conn.close()
+
+    def _pump(self, response, interval, key, folder, url, mime, stop, audio, songs, start):
+        self._audio, self._songs, self._piece_start = audio, songs, start
+        left = interval
+        if True:  # noqa: SIM108 (kept at this depth for a small diff)
             while not stop.is_set():
                 want = min(16384, left) if interval else 16384
                 chunk = response.read(want)
@@ -296,12 +308,11 @@ class Recorder(QtCore.QObject):
                 if time.time() - start >= SEGMENT_S:
                     self._save(key, folder, url, mime, start, songs, bytes(audio))
                     audio, songs, start = bytearray(), songs[-1:] and [[0, songs[-1][1]]], time.time()
-        finally:
-            conn.close()
+                    self._audio, self._songs, self._piece_start = audio, songs, start
 
     def _save(self, key, folder, url, mime, start, songs, audio):
         header = {"url": url, "station": self.station, "mime": mime, "start": int(start),
-                  "seconds": SEGMENT_S, "songs": songs}
+                  "seconds": max(1, round(time.time() - start)), "songs": songs}
         path = os.path.join(folder, "%d%s" % (int(start), SUFFIX))
         with open(path + ".part", "wb") as f:
             f.write(seal(key, header, audio))
@@ -312,3 +323,143 @@ class Recorder(QtCore.QObject):
 def extension_for(mime):
     return {"audio/aac": ".aac", "audio/aacp": ".aac", "audio/x-aac": ".aac", "audio/ogg": ".ogg",
             "application/ogg": ".ogg", "audio/opus": ".opus", "audio/flac": ".flac"}.get(mime, ".mp3")
+
+
+# ---- delay mode: the stream played a few minutes behind, from the recording ---------------------------------------
+
+class DelayServer:
+    """Serves a recorded stream back to T-Play's own player as one continuous stream, a few minutes behind live
+    (owner, 8 Dec 2026: "streaming not stable, and internet not stable"). The player then never waits on the
+    internet: short drops are covered by the minutes already recorded, and a long one carries on through the
+    older recording until new minutes arrive. Only this computer, only T-Play: 127.0.0.1 and a random key."""
+
+    LEAD_S = 8          # seconds of sound sent ahead of real time, like an internet radio's buffer
+
+    def __init__(self, base):
+        self.base = base
+        self.token = secrets.token_urlsafe(16)
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                server.serve(self)
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def url(self, stream_url, delay_minutes, ext=".mp3"):
+        folder = os.path.basename(stream_folder(self.base, stream_url))
+        return "http://127.0.0.1:%d/%s/%s/%d/live%s" % (self.httpd.server_address[1], self.token, folder,
+                                                         int(delay_minutes), ext)
+
+    @staticmethod
+    def start_piece(found, delay_minutes, now=None):
+        """Index of the piece to start from: the one that holds the moment delay_minutes ago (or the oldest)."""
+        target = (now or time.time()) - delay_minutes * 60
+        index = 0
+        for i, (start, _path) in enumerate(found):
+            if start <= target:
+                index = i
+        return index
+
+    @staticmethod
+    def next_piece(found, current, live_mark, replaying, delay_minutes, now=None):
+        """(index of the piece after the one that started at current, live_mark, replaying).
+
+        In order while newer minutes exist (live_mark = the newest played in order). When the newest was reached
+        (the internet has been down longer than the delay) the recording up to live_mark plays again from its
+        oldest minute, round and round; as soon as newer minutes than live_mark arrive, it goes back to
+        delay_minutes behind live."""
+        if not replaying:
+            for i, (start, _p) in enumerate(found):
+                if start > current:
+                    return i, start, False
+            return 0, live_mark, True
+        if any(start > live_mark for start, _p in found):
+            i = DelayServer.start_piece(found, delay_minutes, now)
+            return i, max(live_mark, found[i][0]), False
+        for i, (start, _p) in enumerate(found):
+            if current < start <= live_mark:
+                return i, live_mark, True
+        return 0, live_mark, True
+
+    def serve(self, handler):
+        parts = handler.path.strip("/").split("/")
+        if len(parts) != 4 or not hmac.compare_digest(parts[0], self.token) or not re.fullmatch(r"[0-9a-f]{16}", parts[1]):
+            handler.send_error(404)
+            return
+        folder, delay = os.path.join(self.base, parts[1]), max(1, int(parts[2]) if parts[2].isdigit() else 3)
+        key = computer_key(self.base)
+
+        def listing():
+            try:
+                names = sorted(n for n in os.listdir(folder) if n.endswith(SUFFIX))
+            except OSError:
+                return []
+            out = []
+            for name in names:
+                try:
+                    out.append((int(name[:-len(SUFFIX)]), os.path.join(folder, name)))
+                except ValueError:
+                    pass
+            return out
+        found = listing()
+        if not found:
+            handler.send_error(404)
+            return
+        index = self.start_piece(found, delay)
+        first = None
+        for start, path in found[index:]:
+            try:
+                with open(path, "rb") as f:
+                    first = unseal(key, f.read())
+            except OSError:
+                first = None
+            if first:
+                break
+        mime = (first[0].get("mime") if first else None) or "audio/mpeg"
+        handler.send_response(200)
+        handler.send_header("Content-Type", mime)
+        handler.send_header("Cache-Control", "no-cache, no-store")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        clock, sent = time.time(), 0.0
+        current, live_mark, replaying = found[index][0] - 1, found[index][0] - 1, False
+        while True:
+            found = listing()
+            if not found:
+                return
+            index, live_mark, replaying = self.next_piece(found, current, live_mark, replaying, delay)
+            start, path = found[index]
+            current = start
+            try:
+                with open(path, "rb") as f:
+                    piece = unseal(key, f.read())
+            except OSError:
+                piece = None
+            if not piece:
+                if len(found) == 1:
+                    time.sleep(1)
+                continue
+            header, audio = piece
+            seconds = max(1.0, float(header.get("seconds") or SEGMENT_S))
+            rate = len(audio) / seconds                       # bytes per second of this piece
+            step = max(1024, int(rate / 2))
+            for at in range(0, len(audio), step):
+                ahead = sent - (time.time() - clock)
+                if ahead > self.LEAD_S:
+                    time.sleep(ahead - self.LEAD_S)
+                try:
+                    handler.wfile.write(audio[at:at + step])
+                    handler.wfile.flush()
+                except OSError:
+                    return                                     # the player stopped or moved on
+                sent += min(step, len(audio) - at) / rate
