@@ -99,30 +99,114 @@ def accepts(key, value):
         not (isinstance(value, bool) != isinstance(DEFAULTS[key], bool))
 
 
+def _read(path):
+    """The settings saved in path (a dict), or None if missing; raises ValueError if the file is damaged."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None
+    saved = json.loads(text)
+    if not isinstance(saved, dict):
+        raise ValueError("not a settings file")
+    return saved
+
+
 class Settings:
+    """A zone's settings, in settings.json.
+
+    Saved so nothing is lost on a venue computer (owner, 8 Dec 2026: "after restarting it asks to set up again"):
+    the file is written in full and flushed to the disk before it replaces the old one; when Windows holds the
+    file for a moment (antivirus, search indexing) the save tries again; a second copy (settings.bak.json) is kept;
+    and if settings.json is missing or damaged, the second copy or the newest daily backup is used instead."""
+
     def __init__(self, directory=None):
         self.directory = directory or config_dir()
         self.path = os.path.join(self.directory, "settings.json")
+        self.spare = os.path.join(self.directory, "settings.bak.json")
         self.data = dict(DEFAULTS)
+        self.load_result = ""
         self.load()
 
     def load(self):
+        from . import applog
+        candidates = [(self.path, "")]
+        candidates.append((self.spare, "the second copy"))
         try:
-            with open(self.path, encoding="utf-8") as f:
-                saved = json.load(f)
-        except (OSError, ValueError):
-            return
-        if isinstance(saved, dict):
+            from . import backup
+            candidates += [(path, "the backup of %s" % when.strftime("%d %b %Y %H:%M")) for path, when, _r in
+                           backup.listing(self.directory)]
+        except Exception:
+            pass
+        problems = []
+        for path, name in candidates:
+            try:
+                saved = _read(path)
+            except (OSError, ValueError) as error:
+                problems.append("%s: %s" % (os.path.basename(path), error))
+                continue
+            if saved is None:
+                continue
             for key in DEFAULTS:
                 if key in saved and isinstance(saved[key], type(DEFAULTS[key])):
                     self.data[key] = saved[key]
+            if name:
+                self.load_result = "restored from %s" % name
+                applog.write("settings.json %s; restored from %s" % ("; ".join(problems) or "missing", name),
+                             self.directory)
+                try:
+                    self.save()
+                except OSError:
+                    pass
+            else:
+                self.load_result = "ok"
+            return
+        self.load_result = "damaged: " + "; ".join(problems) if problems else "new"
+        if problems:
+            applog.write("settings could not be read: " + "; ".join(problems), self.directory)
 
     def save(self):
         os.makedirs(self.directory, exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
-        os.replace(tmp, self.path)
+        text = json.dumps(self.data, indent=2)
+        error = self._write(self.path, text)
+        if error is None:
+            self._write(self.spare, text)
+            return
+        from . import applog
+        applog.write("settings.json could not be replaced (%s); written in place" % error, self.directory)
+        try:                                     # last resort: write straight into the file
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError as last:
+            applog.write("settings.json could not be saved: %s" % last, self.directory)
+            raise
+        self._write(self.spare, text)
+
+    @staticmethod
+    def _write(path, text):
+        """Write text to path safely. None when done, else the error."""
+        import time
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())          # on the disk before it replaces the old file (power cuts)
+        except OSError as error:
+            return error
+        last = None
+        for attempt in range(12):             # Windows may hold either file for a moment (antivirus, indexing)
+            try:
+                os.replace(tmp, path)
+                return None
+            except PermissionError as error:
+                last = error
+                time.sleep(0.05 * (attempt + 1))
+            except OSError as error:
+                return error
+        return last
 
     def __getitem__(self, key):
         return self.data[key]

@@ -147,7 +147,12 @@ def main(argv=None):
     from .ui import MainWindow, app_icon
 
     zone = zones.safe_name(args.zone)
+    from . import __version__, applog
+    applog.start(zones.zone_dir(zone))
     settings = Settings(zones.zone_dir(zone))
+    applog.write("T-Play %s started%s%s%s; settings in %s: %s" % (
+        __version__, " for zone " + zone if zone else "", " (at login)" if args.autoplay else "",
+        " in the background" if args.background else "", settings.directory, settings.load_result))
     server = single_instance(settings.directory)
     if server is None:
         return 0  # This zone's T-Play is already running; its window has been brought to the front.

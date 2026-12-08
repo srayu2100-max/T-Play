@@ -80,6 +80,12 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         layout.addSpacing(6)
         layout.addLayout(form)
         layout.addWidget(self.ideas)
+        self.start_with_computer = None
+        if first:
+            # A venue's music computer must play again after a restart or power cut without anyone touching it.
+            self.start_with_computer = QtWidgets.QCheckBox("Start T-Play and the music when this computer starts")
+            self.start_with_computer.setChecked(True)
+            layout.addWidget(self.start_with_computer)
         layout.addSpacing(6)
         layout.addLayout(hbox(None, later, self.done_button, spacing=10))
         self.setLayout(layout)
@@ -111,10 +117,26 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         s["business_name"] = self.business_name.text().strip()
         s["outlet_name"] = self.place_name.text().strip()
         s["setup_done"] = True
-        s.save()
+        if self.start_with_computer is not None and self.start_with_computer.isChecked():
+            starter = getattr(self.parent(), "set_startup", None)
+            if starter:
+                starter(True)                    # the login entry, start_at_login and autoplay_on_start
+                check = getattr(self.parent(), "startup_check", None)
+                if check is not None:
+                    check.blockSignals(True)
+                    check.setChecked(True)
+                    check.blockSignals(False)
+        try:
+            s.save()
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(self, "Not saved", "T-Play could not save its settings in %s (%s). "
+                                          "It will ask again next time." % (s.directory, error))
         self.accept()
 
     def skip(self):
         self.settings["setup_done"] = True       # don't ask again; Settings → Business sets it up later
-        self.settings.save()
+        try:
+            self.settings.save()
+        except OSError:
+            pass
         self.reject()

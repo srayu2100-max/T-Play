@@ -6,3 +6,4 @@ def separate_settings_folder(tmp_path, monkeypatch):
     """Every test gets its own T-Play settings folder, never the real one."""
     monkeypatch.setenv("TPLAY_HOME", str(tmp_path / "t-play-home"))
     monkeypatch.setenv("TPLAY_NO_TALIO", "1")       # never join the real Talio from a test
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))  # "start with the computer" entries stay in the test

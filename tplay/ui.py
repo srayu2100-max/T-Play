@@ -1948,6 +1948,9 @@ class MainWindow(QtWidgets.QMainWindow):
                             "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0}
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
+        from . import applog
+        status["settings_file"] = s.load_result               # "ok", "new", "restored from ...", "damaged: ..."
+        status["log"] = [line for line in applog.tail(40, s.directory) if line.strip()]
         settings = {key: s[key] for key in CONFIG_KEYS}
         if len(json.dumps(settings, default=str)) > MAX_REPORTED_BYTES:
             settings.pop("playlists", None)
