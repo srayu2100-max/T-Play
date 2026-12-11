@@ -96,3 +96,22 @@ def test_announcements_are_due_on_time():
     assert sc.due_announcements(monday + dt.timedelta(seconds=10), monday + dt.timedelta(seconds=20), items) == []
     midnight = dt.datetime(2026, 12, 7, 23, 59, 58)
     assert [a["name"] for a in sc.due_announcements(midnight, midnight + dt.timedelta(seconds=5), items)] == ["Gala"]
+
+
+def test_a_new_item_starts_in_the_free_time_of_the_day():
+    items = [{"id": 1, "kind": "playlist", "source": "Morning", "days": [0], "date": "", "start": "07:00", "end": "11:00"},
+             {"id": 2, "kind": "playlist", "source": "Lounge", "days": [0], "date": "", "start": "11:00", "end": "18:00"}]
+    hours = {str(d): ["07:00", "23:00"] for d in range(7)}
+    assert sc.free_slot(0, items, hours) == ("18:00", "22:00")       # after the last line, up to 4 hours
+    assert sc.free_slot(1, items, hours) == ("07:00", "11:00")       # an empty day: from opening time
+    full = items + [{"id": 3, "kind": "playlist", "source": "Night", "days": [0], "date": "", "start": "18:00", "end": "23:00"}]
+    assert sc.free_slot(0, full, hours) == ("17:00", "21:00")        # nothing free
+
+
+def test_a_line_outside_the_opening_hours_says_what_really_plays():
+    hours = {str(d): ["07:00", "23:00"] for d in range(7)}
+    hours["6"] = None
+    note = sc.hours_note({"start": "06:00", "end": "11:00", "days": [5, 6], "date": ""}, hours)
+    assert "open 07:00-23:00 on Sat: it plays 07:00-11:00 only" in note and "closed on Sun" in note
+    assert sc.hours_note({"start": "08:00", "end": "11:00", "days": [0], "date": ""}, hours) == ""
+    assert sc.hours_note({"start": "06:00", "end": "11:00", "days": [0], "date": ""}, None) == ""

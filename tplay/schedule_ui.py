@@ -555,7 +555,7 @@ class SchedulePage(QtWidgets.QWidget):
 
         today = now.weekday()
         for day, tab in enumerate(self.tabs):
-            tab.setText(sc.DAY_SHORT[day] + (" · Today" if day == today else ""))
+            tab.setText("Today" if day == today else sc.DAY_SHORT[day])      # "Sat · Today" did not fit the tab
             tab.setChecked(day == self.selected_day)
         self.timeline.set_data(items, hours, use_hours, self.selected_day, now)
 
@@ -568,7 +568,13 @@ class SchedulePage(QtWidgets.QWidget):
         self.day_table.setRowCount(len(day_items))
         for row, item in enumerate(day_items):
             when = "%s – %s" % (item["start"], sc.end_text(item["end"])) + (" · once" if item["date"] else "")
-            cells = (when, item["name"], KIND_LABEL[item["kind"]],
+            name = item["name"]
+            if use_hours:
+                # Cut short by the opening hours: say what really plays (before, the line just did not play then).
+                note = sc.hours_note(dict(item, days=[self.selected_day], date=""), hours)
+                if note:
+                    name += "  ·  " + note.split(": ", 1)[1].split(". Change")[0].split(": it ")[-1]
+            cells = (when, name, KIND_LABEL[item["kind"]],
                      "%d%%" % item["volume"] if item["volume"] is not None else "—")
             for col, text in enumerate(cells):
                 cell = QtWidgets.QTableWidgetItem(text)
@@ -792,6 +798,11 @@ class ScheduleItemDialog(QtWidgets.QDialog):
 
         self.warning = label("", "warning", word_wrap=True)
         self.problem = label("", "muted", word_wrap=True)
+        self.hours_note = label("", "warning", word_wrap=True)
+        # A clash: offer the free time of that day instead (8 Dec 2026: "the scheduler still does not work well").
+        self.free_button = text_button("Use the free time instead")
+        self.free_button.clicked.connect(self.use_free_time)
+        self.free_button.hide()
 
         delete = text_button("Delete", name="link")
         delete.setStyleSheet("color: #ff8a80;")
@@ -813,17 +824,29 @@ class ScheduleItemDialog(QtWidgets.QDialog):
 
         where = label("For: %s" % (zone or getattr(main, "zone", "") or "Main window"), "soft")
         where.setToolTip("To plan another zone, choose it under “Planning for” on the schedule page.")
-        layout = vbox(
+        form = QtWidgets.QWidget()
+        form.setObjectName("transparent")
+        form.setLayout(vbox(
             label("WHERE", "section"), where,
             label("WHAT PLAYS", "section"), kinds_box, self.what_label, sources,
             label("WHEN", "section"), hbox(*self.day_buttons, None, spacing=6), hbox(*quick, None, spacing=0),
             hbox(vbox(label("Start at", "soft"), self.start, spacing=4),
                  vbox(label("Play until", "soft"), self.end, spacing=4), None, spacing=16),
-            hbox(self.once, self.date, None, spacing=12),
+            hbox(self.once, self.date, None, spacing=12, margins=(0, 6, 0, 0)),
+            self.hours_note, self.warning, hbox(self.free_button, None),
             label("SOUND", "section"), hbox(self.set_volume, self.volume, self.volume_text, spacing=10), self.shuffle,
-            self.warning, self.problem, None,
-            hbox(delete, None, cancel, self.save, spacing=10), spacing=10, margins=(24, 24, 24, 24))
-        self.setLayout(layout)
+            self.problem, None, spacing=10, margins=(24, 24, 24, 12)))
+        # The form scrolls on a small screen, so a warning is never squeezed out of sight; the buttons stay below.
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidget(form)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setLayout(vbox(scroll, hbox(delete, None, cancel, self.save, spacing=10, margins=(24, 8, 24, 20)), spacing=0))
+        self.form = form
+        screen = (main.screen() if main is not None and hasattr(main, "screen") else None) or QtWidgets.QApplication.primaryScreen()
+        room = screen.availableGeometry().height() - 60 if screen else 800
+        self.resize(620, max(420, min(form.sizeHint().height() + 90, room)))
 
         # Fill in the item being changed, or sensible starting values.
         if item:
@@ -856,9 +879,28 @@ class ScheduleItemDialog(QtWidgets.QDialog):
             kind_buttons[0 if names else 1].setChecked(True)
             self.set_days([default_day])
             self.once.setChecked(one_off)
+            start, end = sc.free_slot(default_day, items, self.open_hours())      # the first free time that day
+            self.start.setTime(QtCore.QTime.fromString(start, "HH:mm"))
+            self.end.setTime(QtCore.QTime.fromString("00:00" if end == "24:00" else end, "HH:mm"))
         self.volume.setEnabled(self.set_volume.isChecked())
         self.volume_text.setEnabled(self.set_volume.isChecked())
         self.update_form()
+
+    def open_hours(self):
+        return self.settings["hours"] if self.settings["use_hours"] else None
+
+    def free_time(self, item):
+        days = [QtCore.QDate.fromString(item["date"], "yyyy-MM-dd").dayOfWeek() - 1] if item["date"] else item["days"]
+        others = [i for i in self.items if not self.item or i.get("id") != self.item.get("id")]
+        slots = {sc.free_slot(d, others, self.open_hours()) for d in days}
+        slot = slots.pop() if len(slots) == 1 else None
+        return None if slot == ("17:00", "21:00") and sc.overlaps(dict(item, start="17:00", end="21:00"), others) else slot
+
+    def use_free_time(self):
+        slot = self.free_time(self.result_item())
+        if slot:
+            self.start.setTime(QtCore.QTime.fromString(slot[0], "HH:mm"))
+            self.end.setTime(QtCore.QTime.fromString("00:00" if slot[1] == "24:00" else slot[1], "HH:mm"))
 
     def set_days(self, days):
         for i, chip in enumerate(self.day_buttons):
@@ -917,12 +959,20 @@ class ScheduleItemDialog(QtWidgets.QDialog):
             problem = "Start and end times are the same."
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem))
-        clash = sc.overlaps(item, self.items) if not problem else []
+        others = [i for i in self.items if not self.item or i.get("id") != self.item.get("id")]
+        clash = sc.overlaps(item, others) if not problem else []
         if clash:
             names = ", ".join("%s (%s–%s)" % (c["name"], c["start"], sc.end_text(c["end"])) for c in clash[:3])
-            self.warning.setText("This overlaps %s. Where items overlap, the one added last plays%s." % (
-                names, "; a one-off event always plays" if item["date"] else ""))
+            self.warning.setText("This takes over from %s while they overlap%s." % (
+                names, " (a one-off event always plays)" if item["date"] else ", because it is the newer one"))
         self.warning.setVisible(bool(clash))
+        slot = self.free_time(item) if clash else None
+        self.free_button.setVisible(bool(slot))
+        if slot:
+            self.free_button.setText("Use the free time instead: %s–%s" % slot)
+        note = sc.hours_note(item, self.open_hours()) if not problem else ""
+        self.hours_note.setText(note)
+        self.hours_note.setVisible(bool(note))
         self.save.setEnabled(not problem)
 
     def delete(self):

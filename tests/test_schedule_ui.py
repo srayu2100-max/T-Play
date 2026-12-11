@@ -112,6 +112,7 @@ def test_closing_time_silent_then_quiet(win, tmp_path):
 def test_schedule_page_shows_the_week_and_the_day(win, monkeypatch):
     win.show_page(win.PAGE_SCHEDULE)
     page = win.schedule_page
+    page.select_day(win.now.weekday())                      # the test's Monday, whatever day the test runs on
     assert "Lobby" in page.now_text.text() and "17:00" in page.now_text.text()
     assert page.next_text.text() == "Night drive at 17:00"
     assert page.day_table.rowCount() == 3 and page.day_table.item(1, 2).text() == "Live stream"

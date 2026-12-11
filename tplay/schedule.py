@@ -248,3 +248,48 @@ def due_announcements(since, now, items):
                     due.append((at, item))
         day += dt.timedelta(days=1)
     return [item for _at, item in sorted(due, key=lambda pair: pair[0])]
+
+
+def free_slot(weekday, items, hours=None, length_min=240):
+    """A free time on a weekday for a new item: the first gap of at least an hour (up to `length_min` long) inside the
+    opening hours, or ("17:00", "21:00") when the day is full. Returns ("HH:MM", "HH:MM")."""
+    open_span = (7 * 60, 23 * 60)
+    if hours is not None:
+        value = clean_hours(hours)[str(weekday)]
+        if value is not None:
+            open_span = span(*value)
+    busy = sorted(span(i["start"], i["end"]) for i in clean_items(items) if not i["date"] and weekday in i["days"])
+    start = open_span[0]
+    for s, e in busy + [(open_span[1], open_span[1])]:
+        if s - start >= 60:
+            end = min(s, start + length_min, open_span[1])
+            return clock(start), ("24:00" if end == 24 * 60 else clock(end))
+        start = max(start, e)
+        if start >= open_span[1]:
+            break
+    return "17:00", "21:00"
+
+
+def hours_note(item, hours):
+    """When an item reaches outside the opening hours, what actually plays, e.g.
+    "Open 07:00-23:00 on Sat: this plays 07:00-11:00 only." ("" when it fits)."""
+    if hours is None:
+        return ""
+    s, e = span(item["start"], item["end"]) or (0, 0)
+    days = [dt.date.fromisoformat(item["date"]).weekday()] if item.get("date") else item.get("days", [])
+    notes = []
+    for day in days:
+        value = clean_hours(hours)[str(day)]
+        if value is None:
+            notes.append("closed on %s: it does not play then" % DAY_SHORT[day])
+            continue
+        os_, oe = span(*value)
+        if s < os_ or e > oe:
+            a, b = max(s, os_), min(e, oe)
+            text = "plays %s-%s only" % (clock(a), "24:00" if b == 24 * 60 else clock(b)) if a < b else "does not play"
+            notes.append("open %s-%s on %s: it %s" % (value[0], value[1], DAY_SHORT[day], text))
+    if not notes:
+        return ""
+    unique = list(dict.fromkeys(notes))
+    return ("Outside the opening hours: " + "; ".join(unique[:3]) + ("…" if len(unique) > 3 else "") +
+            ". Change the times, or the opening hours.")
