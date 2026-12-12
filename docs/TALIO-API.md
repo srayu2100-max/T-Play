@@ -202,7 +202,7 @@ The `status` each zone reports now also holds `shuffle`, `repeat`, `queue` (up t
 `saved_minutes`, `kbps`, `drops_hour`, `drops_today`, `low_data`), `recording_line` (the status line shown in the app), and `settings`: the current value on the computer of every key Talio can set (the
 playlists are left out when they are very large).
 
-## Changes after 0.5.3 (unreleased: the "fix all errors" branch)
+## Changes in 0.5.4 (the "fix all errors" release)
 
 ### Big parts of `status` are sent only when they change
 
