@@ -109,6 +109,19 @@ def accepts(key, value):
         not (isinstance(value, bool) != isinstance(DEFAULTS[key], bool))
 
 
+def clean_plan_value(key, value):
+    """The schedule, announcements and opening hours from Talio or an imported file, with every item checked: an item
+    with a missing or odd field is dropped, so it can never stop the scheduler."""
+    from . import schedule
+    if key == "schedule":
+        return schedule.clean_items(value)
+    if key == "announcements":
+        return schedule.clean_announcements(value)
+    if key == "hours":
+        return schedule.clean_hours(value)
+    return value
+
+
 def _read(path):
     """The settings saved in path (a dict), or None if missing; raises ValueError if the file is damaged."""
     try:
@@ -231,7 +244,7 @@ class Settings:
         taken = []
         for key, value in (values or {}).items():
             if (keys is None or key in keys) and accepts(key, value):
-                self.data[key] = value
+                self.data[key] = clean_plan_value(key, value)
                 taken.append(key)
         return taken
 

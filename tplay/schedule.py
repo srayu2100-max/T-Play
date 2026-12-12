@@ -17,6 +17,7 @@ A closing time at or before the opening time means open past midnight.
 """
 
 import datetime as dt
+import re
 
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 DAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -25,13 +26,28 @@ DEFAULT_HOURS = {str(d): ["07:00", "23:00"] for d in range(7)}
 
 
 def minutes(text):
-    """"07:30" -> 450. Bad text -> None."""
-    try:
-        hours, mins = str(text).split(":")
-        value = int(hours) * 60 + int(mins)
-    except ValueError:
+    """"07:30" -> 450. Bad text -> None. Minutes must be 00-59, hours 0-23 (or exactly "24:00")."""
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", text) if isinstance(text, str) else None
+    if not match:
         return None
-    return value if 0 <= value <= 24 * 60 else None
+    hours, mins = int(match.group(1)), int(match.group(2))
+    if mins > 59 or hours > 24 or (hours == 24 and mins):
+        return None
+    return hours * 60 + mins
+
+
+def _int_list(value, low, high):
+    """The integers in `value` between low and high; anything that is not a list gives []."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [d for d in value if isinstance(d, int) and not isinstance(d, bool) and low <= d <= high]
+
+
+def _id(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def clock(mins):
@@ -59,9 +75,11 @@ def clean_item(item):
         return None
     if span(item.get("start"), item.get("end")) is None:
         return None
-    days = [d for d in item.get("days", []) if isinstance(d, int) and 0 <= d <= 6]
+    days = _int_list(item.get("days"), 0, 6)
     date = item.get("date") or ""
     if date:
+        if not isinstance(date, str):
+            return None
         try:
             dt.date.fromisoformat(date)
         except (TypeError, ValueError):
@@ -71,7 +89,7 @@ def clean_item(item):
     volume = item.get("volume")
     if not (isinstance(volume, int) and 0 <= volume <= 100):
         volume = None
-    return {"id": int(item.get("id") or 0), "kind": kind, "source": source.strip(),
+    return {"id": _id(item.get("id")), "kind": kind, "source": source.strip(),
             "name": str(item.get("name") or source).strip(), "days": sorted(set(days)), "date": date,
             "start": item["start"], "end": item["end"], "volume": volume, "shuffle": bool(item.get("shuffle"))}
 
@@ -214,18 +232,21 @@ def clean_announcement(item):
     source = item.get("source")
     if not isinstance(source, str) or not source.strip():
         return None
-    times = sorted({t for t in item.get("times", []) if isinstance(t, str) and minutes(t) is not None
-                    and minutes(t) < 24 * 60})
-    days = sorted({d for d in item.get("days", []) if isinstance(d, int) and 0 <= d <= 6})
+    raw_times = item.get("times")
+    times = sorted({t for t in (raw_times if isinstance(raw_times, (list, tuple)) else [])
+                    if isinstance(t, str) and minutes(t) is not None and minutes(t) < 24 * 60})
+    days = sorted(set(_int_list(item.get("days"), 0, 6)))
     date = item.get("date") or ""
     if date:
+        if not isinstance(date, str):
+            return None
         try:
             dt.date.fromisoformat(date)
         except (TypeError, ValueError):
             return None
     if not times or not (days or date):
         return None
-    return {"id": int(item.get("id") or 0), "name": str(item.get("name") or source).strip(),
+    return {"id": _id(item.get("id")), "name": str(item.get("name") or source).strip(),
             "source": source.strip(), "days": days, "date": date, "times": times}
 
 

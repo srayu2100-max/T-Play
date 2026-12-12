@@ -294,3 +294,27 @@ def test_no_join_code_is_sent_without_one(tmp_path):
     assert "join_code" not in talio.device_info(s, "Lobby")
     s["talio_join_code"] = "ABCD-EFGH"
     assert talio.device_info(s, "Lobby")["join_code"] == "ABCD-EFGH"
+
+
+def test_bad_schedule_from_talio_is_dropped(qapp, tmp_path):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        good = {"id": 1, "kind": "playlist", "source": "Evening lounge", "days": [0], "date": "", "start": "09:00",
+                "end": "10:00"}
+        bad = [{"id": "abc", "kind": "playlist", "source": "x", "days": None, "date": "", "start": "09:00", "end": "10:00"},
+               {"id": 2, "kind": "playlist", "source": "x", "days": None, "date": "2026-12-24", "start": "09:00", "end": "10:00"},
+               {"id": 3, "kind": "playlist", "source": "x", "days": "0,1", "start": "07:75", "end": "10:00"}, 5, None]
+        ann = [{"id": 1, "source": "a.mp3", "days": None, "times": None}, {"id": 2, "source": "a.mp3", "days": [1], "times": ["08:00"]}]
+        win.apply_talio_config({"schedule": [good] + bad, "announcements": ann,
+                                "hours": {"0": ["07:75", "23:00"], "1": ["08:00", "22:00"], "2": 5}}, "v2")
+        ids = [i["id"] for i in win.settings["schedule"]]
+        assert ids == [1, 2]                              # the one-off with null days is kept; the others are dropped
+        assert [a["id"] for a in win.settings["announcements"]] == [2]
+        assert win.settings["hours"]["0"] is None and win.settings["hours"]["1"] == ["08:00", "22:00"]
+        win.run_schedule(force=True)                      # does not raise
+        win.run_announcements()
+        win.schedule_summary() if hasattr(win, "schedule_summary") else None
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

@@ -62,6 +62,13 @@ def clean_config(values):
                 continue
             value = {k: v.strip() for k, v in value.items() if isinstance(k, str) and isinstance(v, str) and
                      len(v) < 2000 and re.match(r"https?://", v.strip())}
+        if key in ("schedule", "announcements") and not isinstance(value, list):
+            continue
+        if key == "hours" and not isinstance(value, dict):
+            continue
+        if key in ("schedule", "announcements", "hours"):
+            from .settings import clean_plan_value
+            value = clean_plan_value(key, value)
         if key == "volume_bands":
             if not isinstance(value, list):
                 continue
