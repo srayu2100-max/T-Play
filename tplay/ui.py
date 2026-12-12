@@ -27,6 +27,7 @@ from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowD
 
 DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
 SMOOTH_FAILS = 2             # failures in a row through the smooth server before a station is played directly
+FALLBACK_RETRY_S = 300       # the queue that would not play is tried again this often while the fallback folder plays
 SMOOTH_OFF_S = 600           # ...and for how long (seconds)
 GB = 1024 ** 3
 
@@ -154,6 +155,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.failed = set()       # urls whose download failed
         self.active = False       # a track has been handed to the player
         self.errors_in_row = 0
+        self.fallback_of = None         # (queue, current) the music that was replaced by the fallback folder
+        self.fallback_why = ""          # "closed" (quiet closing music) or "errors" (nothing in the queue played)
+        self.fallback_retry_at = 0.0    # when the real queue is tried again after "errors"
         self.on_fallback = False
         self.on_backup = False          # playing the offline backup of a live stream
         self.on_delay = False           # playing a live stream a few minutes behind, from the recording
@@ -922,8 +926,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.np_buffer.setText(text)
         self.buffer_icon.setVisible(bool(text))
 
+    @property
+    def on_fallback(self):
+        return self._on_fallback
+
+    @on_fallback.setter
+    def on_fallback(self, value):
+        self._on_fallback = bool(value)
+        if not value:
+            self.fallback_of, self.fallback_why = None, ""     # other music was chosen: nothing to go back to
+
     def save_queue(self):
         queue, current = self.backup_of if self.on_backup and self.backup_of else (self.queue, self.current)
+        if self.on_fallback and self.fallback_of and not (self.on_backup and self.backup_of):
+            queue, current = self.fallback_of           # the venue's own queue is saved, not the stand-in music
         self.settings["queue"] = [asdict(track) for track in queue]
         self.settings["current"] = current
         try:
@@ -1730,7 +1746,10 @@ class MainWindow(QtWidgets.QMainWindow):
         folder = self.settings["fallback_folder"]
         tracks = scan_folder(folder) if folder and os.path.isdir(folder) and not self.on_fallback else []
         if tracks:
+            real = (self.queue, self.current)
             self.queue, self.on_fallback = tracks, True
+            self.fallback_of, self.fallback_why = real, "errors"
+            self.fallback_retry_at = time.time() + FALLBACK_RETRY_S
             self.play_index(0)
         else:
             self.player.stop()
@@ -1738,11 +1757,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_playing_ui(False)
             self.statusBar().showMessage("None of the songs in the queue could be played.", 10000)
 
+    def restore_from_fallback(self):
+        """Go back to the queue that was replaced by the fallback folder (a failed queue, or quiet closing music)."""
+        held = self.fallback_of
+        if not held or not held[0]:
+            self.on_fallback = False
+            return
+        queue, current = held
+        self.on_fallback = False                 # (this forgets the held queue)
+        self.queue, self.current, self.errors_in_row = list(queue), min(max(0, current), len(queue) - 1), 0
+        self.play_index(self.current, reason="schedule: open" if self.scheduled_key == "closed" else "retry")
+
     def tick(self):
         if self.settings["volume_bands"] and self.volume_range() != getattr(self, "limits_now", None):
             self.apply_limits()                     # a new time band began: the volume moves into it
             self.set_volume(self.settings["volume"])
         if not self.active:
+            return
+        if self.on_fallback and self.fallback_why == "errors" and self.fallback_of and \
+                time.time() >= self.fallback_retry_at:
+            self.restore_from_fallback()
             return
         live = bool(self.queue) and self.is_live(self.queue[self.current])
         if live and (self.player.failed() or self.player.ended()):
@@ -1927,14 +1961,19 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             key = "closed" if closed else None
         if key is None:
-            if self.scheduled_key == "closed" and not self.active and self.queue:
+            if self.scheduled_key == "closed" and (not self.active or self.on_fallback) and \
+                    (self.queue or self.fallback_of):
                 # Opening time with nothing scheduled: the music that played before closing starts again (it stayed
-                # silent all day before, 8 Dec 2026: "the scheduler still does not work well").
+                # silent all day before, 8 Dec 2026: "the scheduler still does not work well"). With quiet closing
+                # music, that is the queue that was playing before closing, not the quiet folder.
                 if self.volume_before_closed is not None:
                     self.volume.setValue(self.volume_before_closed)
                     self.volume_before_closed = None
-                self.on_fallback = False
-                self.play_index(self.current, reason="schedule: open")
+                if self.on_fallback and self.fallback_of:
+                    self.restore_from_fallback()
+                else:
+                    self.on_fallback = False
+                    self.play_index(self.current, reason="schedule: open")
             self.scheduled_key = None      # open, nothing scheduled: the last music keeps playing
             return
         if key == self.scheduled_key:
@@ -1996,7 +2035,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.settings["closed_mode"] == "quiet" and folder and os.path.isdir(folder) and scan_folder(folder):
             if self.volume_before_closed is None:
                 self.volume_before_closed = self.volume.value()
+            held = (self.queue, self.current) if not self.on_fallback else self.fallback_of
             self.queue, self.current, self.on_fallback = scan_folder(folder), 0, True
+            self.fallback_of, self.fallback_why = held, "closed"
             self.volume.setValue(20)
             self.play_index(0)
             self.statusBar().showMessage("Closed: playing quiet music.", 15000)

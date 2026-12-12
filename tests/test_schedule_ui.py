@@ -222,3 +222,42 @@ def test_back_to_the_schedule_at_once(win):
     assert win.manual_until == at("17:00")
     win.run_talio_command("resume_schedule", None)          # from Talio, or the schedule page's button
     assert win.manual_until is None and win.player.played[-1] == LOBBY and win.player.state == "playing"
+
+
+def test_quiet_close_then_open_restores_music(win):
+    win.settings["schedule"] = [dict(win.settings["schedule"][2], start="18:00", end="21:00", volume=70)]
+    win.settings["use_hours"] = True
+    win.settings["hours"] = {str(d): ["07:00", "23:00"] for d in range(7)}
+    win.settings["closed_mode"] = "quiet"
+    win.now = at("18:30")
+    win.run_schedule()
+    assert win.settings["volume"] == 70 and win.player.played[-1].endswith("n1.mp3")
+    win.now = at("23:30")
+    win.run_schedule()                                       # closed: quiet music at 20%
+    assert win.player.played[-1].endswith("q1.mp3") and win.settings["volume"] == 20 and win.on_fallback
+    assert [t["source"].rsplit("/", 1)[-1] for t in win.settings["queue"]] == ["n1.mp3", "n2.mp3"]
+    win.now = at("07:30", day=1)                             # opening: nothing is scheduled at that time
+    win.run_schedule()
+    assert [t.source.rsplit("/", 1)[-1] for t in win.queue] == ["n1.mp3", "n2.mp3"]
+    assert win.settings["volume"] == 70 and not win.on_fallback
+    assert win.player.played[-1].endswith("n1.mp3")
+    assert win.fallback_of is None
+
+
+def test_fallback_does_not_overwrite_saved_queue(win, tmp_path, monkeypatch):
+    from tplay.playlist import Track
+    import tplay.ui as ui
+    links = ["http://127.0.0.1:9/a", "http://127.0.0.1:9/b"]
+    win.queue = [Track(l, "Link") for l in links]
+    win.save_queue()
+    win.current = 0
+    win.active = True
+    for _ in range(2):                                       # every link fails
+        win.handle_error()
+    assert win.on_fallback and win.player.played[-1].endswith("q1.mp3")
+    assert [t["source"] for t in win.settings["queue"]] == links          # the venue's queue is still the saved one
+    assert Settings(win.settings.directory)["queue"][0]["source"] == links[0]
+    win.fallback_retry_at = 0                                # five minutes later
+    win.tick()
+    assert not win.on_fallback and [t.source for t in win.queue] == links
+    assert win.active
