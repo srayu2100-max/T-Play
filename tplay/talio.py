@@ -9,11 +9,13 @@ Each T-Play zone talks to Talio with one request, every POLL seconds (see docs/T
 Only T-Play starts connections (outgoing HTTPS), so no ports need opening at the venue and no VPN is needed.
 """
 
+import hashlib
 import json
 import os
 import platform
 import secrets
 import socket
+import time
 import urllib.error
 import urllib.request
 
@@ -25,6 +27,9 @@ from .net import ssl_context
 DEFAULT_URL = "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay"   # the talio-tplay function of Talio Enterprise Suite
 OLD_DEFAULT_URL = "https://talioenterprisesuite.cloud/api/tplay/v1"   # never existed; saved by copies set up before 8 Dec 2026
 POLL_SECONDS = 30
+REFUSED_POLL_SECONDS = 600       # a device Talio refused is asked again only this often
+REPORT_EVERY_S = 600             # the settings, queue and log are sent when they change, and at least this often
+BIG_KEYS = ("settings", "queue", "log")
 # Settings Talio may set. Anything else in "config" is ignored.
 # Everything the app's own windows can set, the Talio web app can set too (owner, 8 Dec 2026: "web app full control
 # on the local app"), except what belongs to the computer or is a secret: start at login, phone-remote PINs, mail
@@ -94,9 +99,26 @@ def secure(url):
     url = (url or "").strip()
     if "://" not in url:
         url = "https://" + url
-    if url.startswith("http://") and not url.startswith(("http://127.0.0.1", "http://localhost")):
-        url = "https://" + url[len("http://"):]
+    if url.startswith("http://"):
+        from urllib.parse import urlparse
+        try:
+            host = urlparse(url).hostname
+        except ValueError:
+            host = None
+        if host not in ("127.0.0.1", "localhost", "::1"):       # exact names only: not localhost.example.com
+            url = "https://" + url[len("http://"):]
     return url
+
+
+class RefusedError(PermissionError):
+    """Talio does not accept this device key: an administrator refused or deleted it."""
+
+
+class JoinCodeError(PermissionError):
+    """Talio did not accept the join code."""
+
+
+JOIN_CODE_TEXT = "The join code was not accepted: check it in Talio › T-Play › Locations & players."
 
 
 def sync(url, token, body, timeout=20):
@@ -116,15 +138,18 @@ def sync(url, token, body, timeout=20):
         with opener.open(request, timeout=timeout) as response:
             answer = json.loads(response.read(4 * 1024 * 1024).decode("utf-8") or "{}")
     except urllib.error.HTTPError as error:
-        detail = ""
+        detail, join_error = "", False
         try:
-            detail = str(json.loads(error.read(10000).decode("utf-8") or "{}").get("detail", ""))
+            said = json.loads(error.read(10000).decode("utf-8") or "{}")
+            detail, join_error = str(said.get("detail", "")), bool(said.get("join_error"))
         except Exception:
             pass
+        if error.code == 403 and join_error:
+            raise JoinCodeError(JOIN_CODE_TEXT)
         if error.code == 403:
-            raise PermissionError(detail or "Refused in Talio.")
+            raise RefusedError(detail or "Refused in Talio.")
         if error.code == 401:
-            raise PermissionError("Talio did not accept the device token.")
+            raise RefusedError("Talio did not accept the device token.")
         raise RuntimeError("Talio answered %d %s" % (error.code, error.reason))
     except (OSError, ValueError) as error:
         raise RuntimeError("Could not reach Talio: %s" % (getattr(error, "reason", None) or error))
@@ -133,11 +158,11 @@ def sync(url, token, body, timeout=20):
     return answer
 
 
-def device_info(settings, zone):
+def device_info(settings, zone, skip_code=""):
     info = {"zone": zone or "Main", "outlet": settings["outlet_name"], "business_type": settings["business_type"],
             "business_name": settings["business_name"], "version": __version__, "computer": socket.gethostname(),
             "system": "%s %s" % (platform.system(), platform.release())}
-    if settings["talio_join_code"]:
+    if settings["talio_join_code"] and settings["talio_join_code"] != skip_code:
         info["join_code"] = settings["talio_join_code"]      # a location's join code: joins it at once (Talio 8 Dec 2026)
     return info
 
@@ -152,7 +177,7 @@ def clean_code(text):
 class Connection(QtCore.QObject):
     """Runs the sync in the background and hands Talio's answer to the window on its own thread."""
 
-    answered = QtCore.Signal(object, str)       # answer (or None), error
+    answered = QtCore.Signal(object, str, str)  # answer (or None), error, kind of error ("", "join_code", "refused")
 
     def __init__(self, window):
         super().__init__(window)
@@ -168,6 +193,10 @@ class Connection(QtCore.QObject):
         self.last_ok = None         # time of the last good sync
         self.last_error = ""
         self.pending = False        # joined, waiting for an administrator's approval in Talio
+        self.error_kind = ""        # "join_code": the code was wrong; "refused": Talio does not accept this device key
+        self.rejected_code = ""     # a join code Talio said is wrong: not sent again until it is changed
+        self.sent = {}              # settings / queue / log -> (digest, time) of what Talio has been sent
+        self.want = set()           # parts Talio asked for in its last answer
 
     def ensure_token(self):
         """Each T-Play makes its own secret device key the first time, and joins Talio with it: Talio lists it as
@@ -193,17 +222,39 @@ class Connection(QtCore.QObject):
             return
         self.ensure_token()
         if s["talio_on"] and s["talio_token"] and s["talio_url"]:
-            self.timer.start(POLL_SECONDS * 1000)
-            QtCore.QTimer.singleShot(1500, self.sync_now)
+            refused = self.error_kind == "refused"
+            self.timer.start((REFUSED_POLL_SECONDS if refused else POLL_SECONDS) * 1000)
+            if not refused:
+                QtCore.QTimer.singleShot(1500, self.sync_now)
 
     def note_play(self, line):
         s = self.window.settings
         if s["talio_on"] and s["talio_token"]:
             self.plays = (self.plays + [line])[-500:]        # at most 500 waiting while offline
 
+    def trim(self, status, event):
+        """Settings, queue and log (the big parts of the status) go only when they changed, when Talio asked for them
+        (`want` in its answer) and at least every REPORT_EVERY_S seconds; the other syncs are small."""
+        now = time.time()
+        for key in BIG_KEYS:
+            if key not in status:
+                continue
+            if event != "running":
+                del status[key]
+                continue
+            digest = hashlib.sha1(json.dumps(status[key], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+            last = self.sent.get(key)
+            if key in self.want or last is None or last[0] != digest or now - last[1] >= REPORT_EVERY_S:
+                self.sent[key] = (digest, now)
+            else:
+                del status[key]
+        self.want = set()
+        return status
+
     def body(self, event="running"):
         w = self.window
-        return {"event": event, "device": device_info(w.settings, w.zone), "status": w.talio_status(),
+        return {"event": event, "device": device_info(w.settings, w.zone, self.rejected_code),
+                "status": self.trim(w.talio_status(), event),
                 "plays": list(self.plays),
                 "alerts": w.zones_page.current_alerts() if hasattr(w, "zones_page") else [],
                 "results": list(self.results), "config_version": w.settings["talio_config_version"]}
@@ -223,17 +274,28 @@ class Connection(QtCore.QObject):
                 answer = sync(url, token, body)
                 answer["_sent_results"] = sent
                 answer["_sent_plays"] = sent_plays
-                self.answered.emit(answer, "")
+                self.answered.emit(answer, "", "")
+            except JoinCodeError as error:
+                self.answered.emit(None, str(error), "join_code")
+            except RefusedError as error:
+                self.answered.emit(None, str(error), "refused")
             except Exception as error:
-                self.answered.emit(None, str(error))
+                self.answered.emit(None, str(error), "")
         QtCore.QThreadPool.globalInstance().start(work)
 
-    def on_answer(self, answer, error):
+    def on_answer(self, answer, error, kind=""):
         self.busy = False
         if answer is None:
-            self.last_error = error
+            self.last_error, self.error_kind = error, kind
+            self.sent.clear()                  # what was sent may not have arrived: send it all next time
+            if kind == "join_code":
+                self.rejected_code = self.window.settings["talio_join_code"]   # not sent again until it changes
+            elif kind == "refused" and self.timer.interval() != REFUSED_POLL_SECONDS * 1000:
+                self.timer.start(REFUSED_POLL_SECONDS * 1000)                 # no use asking every 30 seconds
             return
-        self.last_error = ""
+        if self.error_kind == "refused" or self.timer.interval() == REFUSED_POLL_SECONDS * 1000:
+            self.timer.start(POLL_SECONDS * 1000)
+        self.last_error, self.error_kind, self.rejected_code = "", "", ""
         self.last_ok = QtCore.QDateTime.currentDateTime()
         self.ever_synced = True
         self.pending = bool(answer.get("pending"))
@@ -242,15 +304,34 @@ class Connection(QtCore.QObject):
         self.note_place(answer.get("place"), bool(answer.get("joined")))
         del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
         del self.plays[:answer.get("_sent_plays", 0)]
+        wanted = answer.get("want")
+        if isinstance(wanted, list):
+            self.want = {w for w in wanted if w in BIG_KEYS}
         config = answer.get("config")
         if isinstance(config, dict):
-            self.window.apply_talio_config(config, str(answer.get("config_version", "")))
+            try:
+                self.window.apply_talio_config(config, str(answer.get("config_version", "")))
+            except Exception as error:         # the commands in the same answer still run
+                from . import applog
+                applog.write("Talio settings could not be applied: %s: %s" % (type(error).__name__, error))
+                text = "%s: %s" % (type(error).__name__, error)
+                self.results.append({"id": "config", "ok": False, "error": text, "config_error": text})
         for command in answer.get("commands") or []:
             if isinstance(command, dict):
                 self.run(command)
         poll = answer.get("poll_seconds")
         if isinstance(poll, int) and 10 <= poll <= 3600 and self.timer.interval() != poll * 1000:
             self.timer.start(poll * 1000)
+
+    def join_again(self):
+        """After "refused": a new device key (and the typed join code, if there is one), as a new T-Play joining."""
+        s = self.window.settings
+        s["talio_token"] = "tp_" + secrets.token_urlsafe(32)
+        s.save()
+        self.error_kind, self.last_error, self.rejected_code, self.pending = "", "", "", False
+        self.ever_synced, self.last_ok = False, None
+        self.sent.clear()
+        self.restart()
 
     def note_place(self, place, joined=False):
         """The business and location Talio has for this zone (each business in its own box, 8 Dec 2026): T-Play
@@ -307,6 +388,11 @@ class Connection(QtCore.QObject):
         if self.pending and not self.last_error:
             return ("Waiting for approval in Talio (T-Play Controller › Locations & players). Or type the location's "
                     "join code here.")
+        if self.error_kind == "refused":
+            return "%s T-Play asks again every %d minutes. Press Join again to make a new device key." % (
+                self.last_error.rstrip(".") + ".", REFUSED_POLL_SECONDS // 60)
+        if self.error_kind == "join_code":
+            return self.last_error + " T-Play stops sending it until you change it."
         if self.last_error:
             return self.last_error
         if self.last_ok is None:

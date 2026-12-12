@@ -1373,7 +1373,10 @@ class MainWindow(QtWidgets.QMainWindow):
         now = self.clock().strftime("%H:%M")
         for band in self.settings["volume_bands"] or []:
             start, end = band.get("from", ""), band.get("to", "")
-            inside = start <= now < end if start <= end else (now >= start or now < end)
+            if start == end:
+                inside = True                   # the same time twice: all day, as in the schedule
+            else:
+                inside = start <= now < end if start < end else (now >= start or now < end)
             if inside:
                 low, high = max(low, int(band.get("min", 0))), min(high, int(band.get("max", 100)))
                 break
@@ -2208,7 +2211,11 @@ class MainWindow(QtWidgets.QMainWindow):
             values["playlists"] = {str(name): [t for t in tracks if isinstance(t, dict) and t.get("source")]
                                    for name, tracks in values["playlists"].items() if isinstance(tracks, list)}
         self.save_queue()
-        backup.make(self.settings.directory, "before-talio")
+        try:
+            backup.make(self.settings.directory, "before-talio")
+        except Exception as error:                      # a full or locked disk must not stop the new settings
+            from . import applog
+            applog.write("backup before Talio's settings failed: %s" % error)
         taken = self.settings.update(values, CONFIG_KEYS)
         self.settings["talio_config_version"] = version
         if "max_volume" in taken or "volume" in taken or "volume_bands" in taken:
@@ -2217,7 +2224,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if "playlists" in taken:
             self.rebuild_playlists()
         self.save_queue()
-        self.reload_schedule()
+        self.reload_schedule(from_disk=False)           # the schedule just received, not what is on the disk
         if taken:
             self.settings_changed(talio=False)
             self.statusBar().showMessage("Settings updated from Talio: %s." % ", ".join(taken), 15000)
@@ -2284,12 +2291,14 @@ class MainWindow(QtWidgets.QMainWindow):
                     streams=status["streams"], fallback_folder=self.settings["fallback_folder"])
         return data
 
-    def reload_schedule(self):
-        """Another window changed this zone's schedule: read it again and act on it."""
-        from .settings import Settings
-        fresh = Settings(self.settings.directory)
-        for key in PLAN_KEYS + ("announce_duck",):
-            self.settings[key] = fresh[key]
+    def reload_schedule(self, from_disk=True):
+        """Another window changed this zone's schedule: read it again and act on it. In-process callers (Talio)
+        pass from_disk=False: the settings in memory are newer than the disk when a save has failed."""
+        if from_disk:
+            from .settings import Settings
+            fresh = Settings(self.settings.directory)
+            for key in PLAN_KEYS + ("announce_duck",):
+                self.settings[key] = fresh[key]
         self.run_schedule(force=True)
         if self.pages.currentIndex() == self.PAGE_SCHEDULE:
             self.schedule_page.refresh()
@@ -2728,6 +2737,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_state = label(connection.describe() if connection else "Off", "soft", word_wrap=True)
         talio_now = text_button("Connect now")
         talio_now.clicked.connect(self.talio_connect_now)
+        self.talio_join_again = text_button("Join again")
+        self.talio_join_again.setToolTip("Make a new device key and join Talio again, for example after the player "
+                                         "was refused or deleted in Talio.")
+        self.talio_join_again.clicked.connect(self.talio_join_again_clicked)
+        self.talio_manual_until = 0.0   # the text of the last "Connect now" stays a little while
+        self.talio_join_again.setVisible(bool(connection) and connection.error_kind == "refused")
+        self.talio_refresh = QtCore.QTimer(self)
+        self.talio_refresh.timeout.connect(self.refresh_talio_state)
+        self.talio_refresh.start(2000)
+        self.finished.connect(self.talio_refresh.stop)
         self.network_key = QtWidgets.QLineEdit(settings["network_key"])
         self.network_key.setPlaceholderText("Same key on every T-Play computer")
         self.network_key.setMaximumWidth(260)
@@ -2922,7 +2941,7 @@ class SettingsDialog(QtWidgets.QDialog):
                              note="Made by T-Play itself: this zone joins Talio and waits until an administrator "
                                   "approves it (T-Play Controller › Players). Kept on this computer, never exported."),
                          row("Talio address", self.talio_url),
-                         row("Status", self.talio_state, talio_now),
+                         row("Status", self.talio_state, talio_now, self.talio_join_again),
                          spacing=0)
         body = vbox(label("STARTUP", "section"),
                     row("Open T-Play when I log in", self.login),
@@ -3111,10 +3130,29 @@ class SettingsDialog(QtWidgets.QDialog):
             if self.menu.item(row).text() == title:
                 self.menu.setCurrentRow(row)
 
+    def refresh_talio_state(self):
+        """The status line follows the connection while this window is open (it was set once, when it opened)."""
+        connection = getattr(self.parent(), "talio", None)
+        if connection is None:
+            return
+        if time.time() >= self.talio_manual_until:
+            self.talio_state.setText(connection.describe())
+        self.talio_join_again.setVisible(connection.error_kind == "refused")
+
+    def talio_join_again_clicked(self):
+        connection = getattr(self.parent(), "talio", None)
+        if connection is None:
+            return
+        connection.join_again()
+        self.talio_token.setText(self.settings["talio_token"])
+        self.talio_manual_until = 0.0
+        self.refresh_talio_state()
+
     def talio_connect_now(self):
         """Try the Talio connection with what is typed now, and show the answer."""
         from . import talio
         from .netcontrol import call_waiting
+        self.talio_manual_until = time.time() + 15
         window = self.parent()
         if not self.talio_token.text().strip():
             import secrets
