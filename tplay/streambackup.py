@@ -24,7 +24,6 @@ import secrets
 import struct
 import threading
 import time
-import uuid
 from urllib.parse import urlparse
 
 from PySide6 import QtCore
@@ -43,8 +42,12 @@ SUFFIX = ".tpb"
 # ---- the lock ----------------------------------------------------------------------------------------------------
 
 def _machine_id():
-    """Something that differs between computers and stays the same on this one."""
-    parts = [platform.node(), str(uuid.getnode())]
+    """Something that differs between computers and stays the same on this one.
+
+    Only the operating system's own machine id is used. The computer's name and the first network adapter's address
+    (uuid.getnode) are not: renaming the PC or plugging in a dock changes them, and some computers give a random
+    number each run, which made every recording unreadable. The computer's name is a last resort."""
+    parts = []
     for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
             with open(path, encoding="utf-8") as f:
@@ -69,6 +72,8 @@ def _machine_id():
                 parts.append(match.group(1))
         except Exception:
             pass
+    if not any(parts):
+        parts = [platform.node()]
     return "|".join(parts).encode("utf-8")
 
 
@@ -145,6 +150,38 @@ def pieces(base, url):
 
 def saved_seconds(base, url):
     return len(pieces(base, url)) * SEGMENT_S
+
+
+def readable(key, path):
+    """True if the piece at path was sealed with this key (its signature fits)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    return unseal(key, data) is not None
+
+
+def usable_pieces(base, url):
+    """pieces(), but only when the newest one can be read with this computer's key. When it cannot (the recordings
+    were made with another key), the unreadable pieces are deleted: they can never play, and delay mode and the
+    offline backup must not be promised on them."""
+    found = pieces(base, url)
+    if not found:
+        return []
+    key = computer_key(base)
+    if readable(key, found[-1][1]):
+        return found
+    good = []
+    for start, path in found:
+        if readable(key, path):
+            good.append((start, path))
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return good
 
 
 def prune(base, keep_hours, now=None):
@@ -458,7 +495,10 @@ class DelayServer:
                 first = None
             if first:
                 break
-        mime = (first[0].get("mime") if first else None) or "audio/mpeg"
+        if first is None:
+            handler.send_error(404)             # nothing in this folder can be read with this computer's key
+            return
+        mime = first[0].get("mime") or "audio/mpeg"
         handler.send_response(200)
         handler.send_header("Content-Type", mime)
         handler.send_header("Cache-Control", "no-cache, no-store")
@@ -466,6 +506,7 @@ class DelayServer:
         handler.end_headers()
         clock, sent = time.time(), 0.0
         current, live_mark, replaying = found[index][0] - 1, found[index][0] - 1, False
+        unreadable = 0
         while True:
             found = listing()
             if not found:
@@ -479,9 +520,13 @@ class DelayServer:
             except OSError:
                 piece = None
             if not piece:
-                if len(found) == 1:
-                    time.sleep(1)
+                # Never go round the pieces without a pause, and give up when a whole round could not be read.
+                unreadable += 1
+                if unreadable > len(found):
+                    return
+                time.sleep(0.2)
                 continue
+            unreadable = 0
             header, audio = piece
             seconds = max(1.0, float(header.get("seconds") or SEGMENT_S))
             rate = len(audio) / seconds                       # bytes per second of this piece

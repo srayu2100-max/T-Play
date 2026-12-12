@@ -1496,7 +1496,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.recorder.state == "recording" and self.recorder.url == self.queue[self.current].source:
             return False                # the stream still answers: only the player stumbled, so reconnect
         live = self.queue[self.current]
-        found = streambackup.pieces(self.backup_folder(), live.source)
+        found = streambackup.usable_pieces(self.backup_folder(), live.source)
         if not found:
             return False
         name = live.title or "Live stream"
@@ -1537,7 +1537,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not (s["stream_backup_on"] and s["stream_delay_on"]) or time.time() < self.delay_off_until \
                 or not streambackup.can_record(url):
             return False
-        found = streambackup.pieces(self.backup_folder(), url)
+        found = streambackup.usable_pieces(self.backup_folder(), url)
         if not found:
             return False
         now, delay = time.time(), s["stream_delay_minutes"] * 60

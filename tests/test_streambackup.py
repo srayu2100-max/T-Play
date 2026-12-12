@@ -384,3 +384,81 @@ def test_the_recorder_retries_after_a_login_page_and_keeps_the_reason(qapp, tmp_
     finally:
         rec.stop()
         station.close()
+
+
+def make_foreign_pieces(base, url, starts, monkeypatch):
+    """Pieces sealed with another key than this computer's now (a renamed PC, another network adapter)."""
+    with monkeypatch.context() as m:
+        m.setattr(sb, "_machine_id", lambda: b"the same PC before it was renamed")
+        return make_pieces(base, url, starts)
+
+
+def test_delay_server_gives_up_on_unreadable_pieces(tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+    url = "https://radio.example/stream"
+    now = int(time.time())
+    make_foreign_pieces(str(tmp_path), url, [now - 60 * m for m in (5, 4, 3, 2, 1)], monkeypatch)
+    server = sb.DelayServer(str(tmp_path))
+    try:
+        cpu, wall = time.process_time(), time.time()
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(server.url(url, 3), timeout=5)
+        assert caught.value.code == 404
+        assert time.time() - wall < 2 and time.process_time() - cpu < 0.5
+    finally:
+        server.close()
+
+
+def test_delay_server_stops_when_pieces_become_unreadable_while_playing(tmp_path, monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(sb.DelayServer, "LEAD_S", 10_000)
+    url = "https://radio.example/stream"
+    now = int(time.time())
+    folder = make_pieces(str(tmp_path), url, [now - 60 * m for m in (3, 2, 1)])
+    server = sb.DelayServer(str(tmp_path))
+    try:
+        response = urllib.request.urlopen(server.url(url, 3), timeout=10)
+        assert response.read(10)
+        for name in os.listdir(folder):                                   # every piece is damaged
+            with open(os.path.join(folder, name), "r+b") as f:
+                f.seek(60)
+                f.write(b"\0\0\0\0")
+        cpu = time.process_time()
+        end = time.time() + 6
+        while response.read(65536) and time.time() < end:                 # read until the server hangs up
+            pass
+        assert time.time() < end and time.process_time() - cpu < 1.5
+        response.close()
+    finally:
+        server.close()
+
+
+def test_delay_not_ready_when_pieces_unreadable(qapp, tmp_path, monkeypatch):
+    win = make_window(tmp_path, "Bar")
+    try:
+        url = "https://radio.example/stream"
+        win.settings["stream_backup_on"] = win.settings["stream_delay_on"] = True
+        win.settings["stream_delay_minutes"] = 3
+        now = int(time.time())
+        starts = [now - 60 * m for m in range(8, 0, -1)]
+        make_pieces(win.backup_folder(), url, starts)
+        assert win.delay_ready(url)                                       # readable: ready
+        for start, path in sb.pieces(win.backup_folder(), url):
+            os.remove(path)
+        make_foreign_pieces(win.backup_folder(), url, starts, monkeypatch)
+        assert not win.delay_ready(url)
+        assert sb.pieces(win.backup_folder(), url) == []                  # the unusable pieces were cleared
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_computer_key_stable(tmp_path, monkeypatch):
+    import uuid
+    monkeypatch.setattr(uuid, "getnode", lambda: 1)
+    first = sb.computer_key(str(tmp_path))
+    monkeypatch.setattr(uuid, "getnode", lambda: 2)
+    monkeypatch.setattr("platform.node", lambda: "another-name")
+    assert sb.computer_key(str(tmp_path)) == first
