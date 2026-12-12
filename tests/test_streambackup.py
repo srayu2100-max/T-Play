@@ -109,7 +109,8 @@ def test_the_recorder_saves_locked_pieces_without_the_song_titles_in_the_sound(q
         assert wait(lambda: len(sb.pieces(str(tmp_path), radio.url)) >= 2)
         assert rec.state == "recording" and rec.station == "Lobby radio"
         path = sb.pieces(str(tmp_path), radio.url)[0][1]
-        header, audio = sb.unseal(sb.computer_key(str(tmp_path)), open(path, "rb").read())
+        with open(path, "rb") as f:
+            header, audio = sb.unseal(sb.computer_key(str(tmp_path)), f.read())
         assert set(audio) == {ord("A")}                       # the title blocks are taken out of the sound
         assert header["station"] == "Lobby radio" and header["songs"][0][1] == "Glass Harbour"
         assert header["mime"] == "audio/mpeg"

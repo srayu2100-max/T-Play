@@ -7,6 +7,7 @@ import sys
 import tarfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -72,6 +73,7 @@ def server(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield web, "http://127.0.0.1:%d" % httpd.server_address[1]
     httpd.shutdown()
+    httpd.server_close()
 
 
 def test_download_checks_size_and_fingerprint(tmp_path, server):
@@ -81,7 +83,7 @@ def test_download_checks_size_and_fingerprint(tmp_path, server):
     good = updater.Update("9.9.9", base + "/T-Play-Linux.tar.gz", "T-Play-Linux.tar.gz", len(data),
                           "sha256:" + hashlib.sha256(data).hexdigest(), base)
     path = updater.download(good, str(tmp_path / "dl"))
-    assert open(path, "rb").read() == data
+    assert Path(path).read_bytes() == data
     bad = updater.Update("9.9.9", good.url, good.name, len(data), "sha256:" + "0" * 64, base)
     with pytest.raises(ValueError, match="fingerprint"):
         updater.download(bad, str(tmp_path / "dl2"))
@@ -122,10 +124,10 @@ def test_linux_helper_replaces_the_folder(tmp_path):
                           log_folder=str(tmp_path), pid=running.pid)
     running.wait()
     for _ in range(100):
-        if os.path.exists(log) and "installed" in open(log).read():
+        if os.path.exists(log) and "installed" in Path(log).read_text():
             break
         time.sleep(0.1)
-    assert "installed" in open(log).read()
+    assert "installed" in Path(log).read_text()
     assert subprocess.run([str(installed / "T-Play")], capture_output=True, text=True).stdout.strip() == "new"
     assert not (installed / "OLD_FILE").exists()
     assert sorted(os.listdir(tmp_path / "apps")) == ["T-Play"]   # no leftovers
@@ -196,7 +198,7 @@ def test_a_download_carries_on_after_the_connection_drops(tmp_path):
         said, seen = [], []
         path = updater.download(update, str(tmp_path / "dl"), progress=lambda p, d, t: seen.append(p),
                                 status=said.append, wait=lambda _s: None)
-        assert open(path, "rb").read() == data
+        assert Path(path).read_bytes() == data
         assert requests[0] == 0 and requests[1] > 0 and requests[2] > requests[1]   # carried on each time
         assert len(said) == 2 and "Trying again" in said[0] and seen[-1] == 100
     finally:

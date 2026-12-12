@@ -68,6 +68,7 @@ def server(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield "http://127.0.0.1:%d" % httpd.server_address[1]
     httpd.shutdown()
+    httpd.server_close()
 
 
 def test_cache_download_and_failure(tmp_path, server):
@@ -177,6 +178,7 @@ def test_icy_station_and_song_from_a_radio_stream():
         info = icy.fetch("http://127.0.0.1:%d/stream" % httpd.server_address[1])
     finally:
         httpd.shutdown()
+        httpd.server_close()
     assert info == {"station": "La Résidence - Spa", "song": "Sensitizer - Wuhan"}
     assert icy.fetch("http://127.0.0.1:9/nothing-listens-here", timeout=2) == {}
     assert icy.fetch("rtsp://h.test/x") == {}
@@ -228,7 +230,8 @@ def test_a_broken_startup_copy_is_set_aside(tmp_path):
     first = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
     (tmp_path / "T-Play.exe").write_bytes(b"two")
     second = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
-    assert open(first, "rb").read() == b"one" and open(second, "rb").read() == b"two" and first != second
+    with open(first, "rb") as f1, open(second, "rb") as f2:
+        assert f1.read() == b"one" and f2.read() == b"two" and first != second
     assert not (tmp_path / "T-Play.exe").exists()
 
 

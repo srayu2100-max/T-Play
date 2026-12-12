@@ -49,7 +49,8 @@ def test_other_zones_close_for_an_update_and_start_again(tmp_path):
     base = str(tmp_path)
     for name in ("Lobby", "Spa", "Pool"):
         os.makedirs(os.path.join(base, "zones", name))
-        open(os.path.join(base, "zones", name, "settings.json"), "w").write("{}")
+        with open(os.path.join(base, "zones", name, "settings.json"), "w") as f:
+            f.write("{}")
     running = {zones.zone_dir(z, base) for z in ("", "Lobby", "Spa")}   # Pool is set up but not running
     sent = []
 
@@ -61,7 +62,8 @@ def test_other_zones_close_for_an_update_and_start_again(tmp_path):
     assert sorted(others) == ["", "Spa"]
     assert (zones.zone_dir("Spa", base), "quit") in sent and (zones.zone_dir("", base), "quit") in sent
     assert (zones.zone_dir("Pool", base), "quit") not in sent
-    assert json.load(open(os.path.join(base, zones.RESTART_FILE)))["zones"][0] == "Lobby"
+    with open(os.path.join(base, zones.RESTART_FILE), encoding="utf-8") as f:
+        assert json.load(f)["zones"][0] == "Lobby"
 
     zones.claim_update(base)
     launched = []
@@ -85,6 +87,7 @@ def test_instance_name_ignores_case_on_windows(tmp_path, monkeypatch):
 def test_a_zone_name_that_differs_only_in_case_is_the_same_zone(tmp_path):
     base = str(tmp_path)
     os.makedirs(os.path.join(base, "zones", "Lobby"))
-    open(os.path.join(base, "zones", "Lobby", "settings.json"), "w").write("{}")
+    with open(os.path.join(base, "zones", "Lobby", "settings.json"), "w") as f:
+        f.write("{}")
     assert zones.existing_zone("lobby", base) == "Lobby" and zones.existing_zone("LOBBY ", base) == "Lobby"
     assert zones.existing_zone("Spa", base) == ""
