@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import queue
 import threading
 import urllib.request
@@ -98,6 +99,7 @@ class Downloader:
         self.on_progress = on_progress
         self.on_done = on_done
         self.pending = set()
+        self.last_error = ""         # why the last download failed (also written to the log, once per reason)
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -118,8 +120,13 @@ class Downloader:
             try:
                 report = (lambda pct, u=url: self.on_progress(u, pct)) if self.on_progress else None
                 self.cache.download(url, report)
-            except Exception:
+            except Exception as error:
                 ok = False
+                reason = "%s: %s" % (type(error).__name__, error)
+                if reason != self.last_error:
+                    self.last_error = reason
+                    from . import applog
+                    applog.write("Download failed (%s): %s" % (re.sub(r"[?#].*", "", url), reason))
             with self._lock:
                 self.pending.discard(url)
             if self.on_done:

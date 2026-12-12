@@ -1,6 +1,8 @@
 """The schedule in the window: music switches by itself, by-hand changes wait, closing time, the screens."""
 
 import datetime as dt
+import os
+import time
 
 import pytest
 
@@ -222,3 +224,131 @@ def test_back_to_the_schedule_at_once(win):
     assert win.manual_until == at("17:00")
     win.run_talio_command("resume_schedule", None)          # from Talio, or the schedule page's button
     assert win.manual_until is None and win.player.played[-1] == LOBBY and win.player.state == "playing"
+
+
+def test_quiet_close_then_open_restores_music(win):
+    win.settings["schedule"] = [dict(win.settings["schedule"][2], start="18:00", end="21:00", volume=70)]
+    win.settings["use_hours"] = True
+    win.settings["hours"] = {str(d): ["07:00", "23:00"] for d in range(7)}
+    win.settings["closed_mode"] = "quiet"
+    win.now = at("18:30")
+    win.run_schedule()
+    assert win.settings["volume"] == 70 and win.player.played[-1].endswith("n1.mp3")
+    win.now = at("23:30")
+    win.run_schedule()                                       # closed: quiet music at 20%
+    assert win.player.played[-1].endswith("q1.mp3") and win.settings["volume"] == 20 and win.on_fallback
+    assert [os.path.basename(t["source"]) for t in win.settings["queue"]] == ["n1.mp3", "n2.mp3"]
+    win.now = at("07:30", day=1)                             # opening: nothing is scheduled at that time
+    win.run_schedule()
+    assert [os.path.basename(t.source) for t in win.queue] == ["n1.mp3", "n2.mp3"]
+    assert win.settings["volume"] == 70 and not win.on_fallback
+    assert win.player.played[-1].endswith("n1.mp3")
+    assert win.fallback_of is None
+
+
+def test_fallback_does_not_overwrite_saved_queue(win, tmp_path, monkeypatch):
+    from tplay.playlist import Track
+    import tplay.ui as ui
+    links = ["http://127.0.0.1:9/a", "http://127.0.0.1:9/b"]
+    win.queue = [Track(l, "Link") for l in links]
+    win.save_queue()
+    win.current = 0
+    win.active = True
+    for _ in range(2):                                       # every link fails
+        win.handle_error()
+    assert win.on_fallback and win.player.played[-1].endswith("q1.mp3")
+    assert [t["source"] for t in win.settings["queue"]] == links          # the venue's queue is still the saved one
+    assert Settings(win.settings.directory)["queue"][0]["source"] == links[0]
+    win.fallback_retry_at = 0                                # five minutes later
+    win.queue_reachable = lambda tracks: True                # the links answer again
+    win.tick()
+    end = time.time() + 5
+    while win.fallback_probe is not True and time.time() < end:
+        time.sleep(0.02)
+    win.tick()
+    assert not win.on_fallback and [t.source for t in win.queue] == links
+    assert win.active
+
+
+def test_fallback_retry_does_not_interrupt_while_links_still_fail(win):
+    from tplay.playlist import Track
+    win.queue = [Track("http://127.0.0.1:9/a", "Link"), Track("http://127.0.0.1:9/b", "Link")]
+    win.active = True
+    for _ in range(2):
+        win.handle_error()
+    assert win.on_fallback
+    played = len(win.player.played)
+    win.queue_reachable = lambda tracks: False               # still no internet
+    win.fallback_retry_at = 0
+    win.tick()
+    end = time.time() + 5
+    while win.fallback_probe is not False and time.time() < end:
+        time.sleep(0.02)
+    win.tick()
+    assert win.on_fallback and len(win.player.played) == played      # the fallback music was not touched
+    assert win.fallback_retry_at > time.time() + 100 and win.fallback_probe is None
+
+
+def test_restart_while_closed_quiet_restores_volume(win, tmp_path):
+    win.settings["schedule"] = [dict(win.settings["schedule"][2], start="18:00", end="21:00", volume=70)]
+    win.settings["use_hours"] = True
+    win.settings["hours"] = {str(d): ["07:00", "23:00"] for d in range(7)}
+    win.settings["closed_mode"] = "quiet"
+    win.now = at("18:30")
+    win.run_schedule()
+    win.now = at("23:30")
+    win.run_schedule()
+    assert win.settings["volume"] == 20
+    win.save_queue()
+    # the computer restarts during the night
+    from tplay.settings import Settings
+    from tplay.ui import MainWindow
+    again = MainWindow(Settings(win.settings.directory), FakePlayer())
+    for timer in (again.timer, again.update_timer, again.first_update_check, again.info_timer,
+                  again.schedule_timer, again.first_schedule_run):
+        timer.stop()
+    try:
+        again.clock = lambda: again.now
+        again.now = at("02:00", day=1)
+        again.run_schedule()
+        assert again.on_fallback
+        again.now = at("07:30", day=1)
+        again.run_schedule()
+        assert again.settings["volume"] == 70 and not again.on_fallback
+        assert again.settings["volume_before_closed"] == -1
+    finally:
+        again.quitting = True
+        again.close()
+
+
+def test_queue_probe_uses_the_secure_context_and_really_connects(win, monkeypatch):
+    import http.server
+    import threading
+    import urllib.request
+    from tplay import net
+    from tplay.playlist import Track
+    seen = []
+    real = urllib.request.urlopen
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("context"))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(urllib.request, "urlopen", spy)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    up = Track("http://127.0.0.1:%d/a" % httpd.server_address[1], "Up")
+    assert win.queue_reachable([up]) is True                      # a real request to a local server
+    assert seen and seen[0] is net.ssl_context()                  # with T-Play's own certificate list
+    httpd.shutdown()
+    httpd.server_close()
+    assert win.queue_reachable([up]) is False                     # nothing listens any more

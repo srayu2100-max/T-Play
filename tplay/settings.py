@@ -68,6 +68,7 @@ DEFAULTS = {
     "stream_delay_on": False,     # delay mode: play live streams a few minutes behind, from the recording
     "stream_delay_minutes": 3,    # how far behind (2-120): drops shorter than this are never heard
     "volume_bands": [],           # [{"from": "18:00", "to": "23:00", "min": 30, "max": 80}]: limits by time of day
+    "volume_before_closed": -1,   # the volume from before quiet closing music (-1: none); kept so a restart cannot lose it
     "keep_awake": True,           # the computer does not go to sleep while the music plays (the screen may turn off)
     "stream_buffer_s": 30,        # live streams play this many seconds behind, from memory: shorter drops are never
                                   # heard (0 = off; nothing is saved on disk, so no licence question; 8 Dec 2026)
@@ -100,13 +101,26 @@ PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "an
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
-                "talio_join_code")
+                "talio_join_code", "volume_before_closed")
 
 
 def accepts(key, value):
     """True if value can be stored under key (known key, right kind of value)."""
     return key in DEFAULTS and isinstance(value, type(DEFAULTS[key])) and \
         not (isinstance(value, bool) != isinstance(DEFAULTS[key], bool))
+
+
+def clean_plan_value(key, value):
+    """The schedule, announcements and opening hours from Talio or an imported file, with every item checked: an item
+    with a missing or odd field is dropped, so it can never stop the scheduler."""
+    from . import schedule
+    if key == "schedule":
+        return schedule.clean_items(value)
+    if key == "announcements":
+        return schedule.clean_announcements(value)
+    if key == "hours":
+        return schedule.clean_hours(value)
+    return value
 
 
 def _read(path):
@@ -146,8 +160,8 @@ class Settings:
             from . import backup
             candidates += [(path, "the backup of %s" % when.strftime("%d %b %Y %H:%M")) for path, when, _r in
                            backup.listing(self.directory)]
-        except Exception:
-            pass
+        except Exception as error:
+            applog.write("the settings backups could not be listed: %s" % error, self.directory)
         problems = []
         for path, name in candidates:
             try:
@@ -231,7 +245,7 @@ class Settings:
         taken = []
         for key, value in (values or {}).items():
             if (keys is None or key in keys) and accepts(key, value):
-                self.data[key] = value
+                self.data[key] = clean_plan_value(key, value)
                 taken.append(key)
         return taken
 

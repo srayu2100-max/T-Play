@@ -185,6 +185,8 @@ jobs:
           iscc /Qp "/DMyAppVersion=$version" packaging\windows\T-Play.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
           Move-Item installer\T-Play-Windows-Setup.exe T-Play-Windows-Setup.exe
+          # The portable zip says what NOT to do (copy T-Play.exe on its own), next to the exe.
+          Copy-Item "packaging\windows\READ ME.txt" "dist\T-Play\READ ME.txt"
           Compress-Archive -Path dist\T-Play -DestinationPath T-Play-Windows-Portable.zip
       - name: Sign the Windows installer (when the certificate is set up)
         if: runner.os == 'Windows'

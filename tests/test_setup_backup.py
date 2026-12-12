@@ -38,7 +38,8 @@ def test_backups_daily_before_update_and_pruned(tmp_path):
     assert first and backup.daily(folder, monday.replace(hour=15)) is None      # once a day
     backup.make(folder, "before-update", monday.replace(hour=16))
     assert [r for _p, _w, r in backup.listing(folder)] == ["before-update", "daily"]
-    assert json.load(open(first))["volume"] == 21
+    with open(first, encoding="utf-8") as f:
+        assert json.load(f)["volume"] == 21
     for day in range(1, 41):                                   # 40 more days of copies
         backup.daily(folder, monday + dt.timedelta(days=day))
     kept = backup.listing(folder)

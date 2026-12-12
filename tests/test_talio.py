@@ -25,6 +25,7 @@ class FakeTalio:
     def __init__(self, answer=None):
         """answer: a fixed answer for any device key (a new T-Play joining); else only "DEV-1" is known."""
         self.received, self.answers, self.answer = [], [], answer
+        self.fail = None                 # (status, body): answer every request with this error
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -33,6 +34,14 @@ class FakeTalio:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if fake.fail:
+                    fake.received.append(body)
+                    data = json.dumps(fake.fail[1]).encode()
+                    self.send_response(fake.fail[0])
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 known = fake.answer is not None or self.headers.get("Authorization") == "Bearer DEV-1"
                 if self.path != "/api/sync" or not known:
                     self.send_response(401)
@@ -239,7 +248,9 @@ def test_talio_controls_everything_in_the_app_but_not_the_computer(qapp, tmp_pat
         results = {r["id"]: r for r in fake.received[1]["results"]}
         assert results["a"]["ok"] and results["b"]["ok"] and not results["c"]["ok"]
         status = fake.received[1]["status"]
-        assert [q["title"] for q in status["queue"]] == ["Song A", "Song B"] and status["current"] == 1
+        assert "queue" not in status                                   # unchanged since the first sync: not sent again
+        assert [q["title"] for q in fake.received[0]["status"]["queue"]] == ["Song A", "Song B"]
+        assert status["queue_size"] == 2 and status["current"] == 1
         assert status["shuffle"] is True and status["repeat"] is True and isinstance(status["outputs"], list)
         reported = status["settings"]
         assert reported["email_to"] == "gm@example.com" and reported["cache_limit_gb"] == 20
@@ -294,3 +305,259 @@ def test_no_join_code_is_sent_without_one(tmp_path):
     assert "join_code" not in talio.device_info(s, "Lobby")
     s["talio_join_code"] = "ABCD-EFGH"
     assert talio.device_info(s, "Lobby")["join_code"] == "ABCD-EFGH"
+
+
+def test_bad_schedule_from_talio_is_dropped(qapp, tmp_path):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        good = {"id": 1, "kind": "playlist", "source": "Evening lounge", "days": [0], "date": "", "start": "09:00",
+                "end": "10:00"}
+        bad = [{"id": "abc", "kind": "playlist", "source": "x", "days": None, "date": "", "start": "09:00", "end": "10:00"},
+               {"id": 2, "kind": "playlist", "source": "x", "days": None, "date": "2026-12-24", "start": "09:00", "end": "10:00"},
+               {"id": 3, "kind": "playlist", "source": "x", "days": "0,1", "start": "07:75", "end": "10:00"}, 5, None]
+        ann = [{"id": 1, "source": "a.mp3", "days": None, "times": None}, {"id": 2, "source": "a.mp3", "days": [1], "times": ["08:00"]}]
+        win.apply_talio_config({"schedule": [good] + bad, "announcements": ann,
+                                "hours": {"0": ["07:75", "23:00"], "1": ["08:00", "22:00"], "2": 5}}, "v2")
+        ids = [i["id"] for i in win.settings["schedule"]]
+        assert ids == [1, 2]                              # the one-off with null days is kept; the others are dropped
+        assert [a["id"] for a in win.settings["announcements"]] == [2]
+        assert win.settings["hours"]["0"] is None and win.settings["hours"]["1"] == ["08:00", "22:00"]
+        win.run_schedule(force=True)                      # does not raise
+        win.run_announcements()
+        win.schedule_summary() if hasattr(win, "schedule_summary") else None
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def stop(win, fake):
+    win.quitting = True
+    win.talio.timer.stop()
+    win.control.close()
+    win.close()
+    fake.close()
+
+
+def test_wrong_join_code_is_reported_and_not_resent(qapp, tmp_path):
+    fake = FakeTalio()
+    fake.fail = (403, {"join_error": True})
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "tp_new", "talio_url": fake.url,
+                             "talio_join_code": "ABCD-EFGH"})
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "join_code")
+        assert "join code" in win.talio.describe().lower() and "Refused" not in win.talio.describe()
+        assert fake.received[0]["device"]["join_code"] == "ABCD-EFGH"
+        win.talio.sync_now()
+        assert wait(lambda: len(fake.received) == 2 and not win.talio.busy)    # the answer is handled, not only sent
+        assert "join_code" not in fake.received[1]["device"]                  # not sent again
+        win.settings["talio_join_code"] = "WXYZ-2345"                          # the user typed another one
+        win.talio.sync_now()
+        assert wait(lambda: len(fake.received) == 3 and not win.talio.busy)
+        assert fake.received[2]["device"]["join_code"] == "WXYZ-2345"
+    finally:
+        stop(win, fake)
+
+
+def test_refused_backs_off(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        win.talio.timer.start(talio.POLL_SECONDS * 1000)
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "refused")
+        assert win.talio.timer.interval() == talio.REFUSED_POLL_SECONDS * 1000 > talio.POLL_SECONDS * 1000
+        assert "Join again" in win.talio.describe()
+        win.settings["talio_token"] = "DEV-1"                                  # an administrator approves it
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "")
+        assert win.talio.timer.interval() == talio.POLL_SECONDS * 1000
+    finally:
+        stop(win, fake)
+
+
+def test_join_again_makes_new_token(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "refused")
+        win.talio.join_again()
+        assert win.settings["talio_token"].startswith("tp_") and win.settings["talio_token"] != "WRONG"
+        assert win.talio.error_kind == "" and win.talio.timer.interval() == talio.POLL_SECONDS * 1000
+    finally:
+        stop(win, fake)
+
+
+def test_the_settings_dialog_follows_the_connection(qapp, tmp_path):
+    from tplay.ui import SettingsDialog
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        dialog = SettingsDialog(win.settings, win)
+        dialog.refresh_talio_state()
+        assert dialog.talio_join_again.isHidden()
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "refused")
+        dialog.refresh_talio_state()                      # (the dialog's own timer does this every 2 seconds)
+        assert "Refused" in dialog.talio_state.text() or "did not accept" in dialog.talio_state.text()
+        assert not dialog.talio_join_again.isHidden()
+        dialog.talio_refresh.stop()
+        dialog.deleteLater()
+    finally:
+        stop(win, fake)
+
+
+def test_unchanged_settings_are_not_resent(qapp, tmp_path):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        first = win.talio.body()
+        assert "settings" in first["status"] and "queue" in first["status"] and "log" in first["status"]
+        second = win.talio.body()
+        assert "settings" not in second["status"] and "queue" not in second["status"]
+        assert second["status"]["queue_size"] == 2 and second["status"]["zone"] == "Lobby"
+        win.settings["crossfade_s"] = 5
+        third = win.talio.body()
+        assert third["status"]["settings"]["crossfade_s"] == 5 and "queue" not in third["status"]
+        win.talio.want = {"queue"}                                            # Talio asks for the queue
+        assert "queue" in win.talio.body()["status"]
+        win.talio.sent[("settings")] = ("old", time.time() - talio.REPORT_EVERY_S - 1)   # sent a long time ago
+        assert "settings" in win.talio.body()["status"]
+        win.talio.on_answer(None, "Could not reach Talio", "")              # a failed sync: send all again
+        assert "settings" in win.talio.body()["status"]
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_commands_still_run_when_config_fails(qapp, tmp_path, monkeypatch):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        def broken(*a, **k):
+            raise RuntimeError("settings could not be applied")
+        monkeypatch.setattr(win, "apply_talio_config", broken)
+        fake.answers.append({"config_version": "v9", "config": {"max_volume": 70},
+                             "commands": [{"id": "c1", "action": "volume", "value": 33}]})
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        win.talio.sync_now()
+        assert wait(lambda: win.volume.value() == 33)
+        results = {r["id"]: r for r in win.talio.results}
+        assert results["c1"]["ok"] and not results["config"]["ok"] and "settings could not" in results["config"]["config_error"]
+    finally:
+        stop(win, fake)
+
+
+def test_a_failed_backup_does_not_stop_talios_settings(qapp, tmp_path, monkeypatch):
+    from tplay import backup
+    win = make_window(tmp_path, "Lobby")
+    try:
+        def full_disk(*a, **k):
+            raise OSError("disk full")
+        monkeypatch.setattr(backup, "make", full_disk)
+        taken = win.apply_talio_config({"max_volume": 61}, "v3")
+        assert "max_volume" in taken and win.settings["max_volume"] == 61
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_talio_schedule_survives_failed_save(qapp, tmp_path, monkeypatch):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        item = {"id": 7, "kind": "playlist", "source": "Evening lounge", "name": "From Talio", "days": [0, 1, 2, 3, 4, 5, 6],
+                "date": "", "start": "00:00", "end": "00:00", "volume": None, "shuffle": False}
+
+        def broken(self, *a, **k):
+            raise OSError("disk full")
+        monkeypatch.setattr(Settings, "save", broken)
+        win.apply_talio_config({"schedule": [item]}, "v4")
+        assert [i["id"] for i in win.settings["schedule"]] == [7]            # still Talio's schedule, not the disk's
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_secure_only_exact_localhost():
+    assert talio.secure("http://127.0.0.1:8000/x") == "http://127.0.0.1:8000/x"
+    assert talio.secure("http://localhost/x") == "http://localhost/x"
+    assert talio.secure("http://localhost.example.com/x") == "https://localhost.example.com/x"
+    assert talio.secure("http://127.0.0.1.nip.io/x") == "https://127.0.0.1.nip.io/x"
+    assert talio.secure("example.com/x") == "https://example.com/x"
+
+
+def test_parts_are_sent_after_approval(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        fake.answers += [{"pending": True}, {"pending": True}, {"commands": []}]
+        for count in (1, 2, 3):
+            win.talio.sync_now()
+            assert wait(lambda: len(fake.received) == count and not win.talio.busy)
+        approved = fake.received[2]["status"]
+        assert "settings" in approved and "queue" in approved and "log" in approved
+    finally:
+        stop(win, fake)
+
+
+def test_editing_the_key_after_refused_retries_at_once(qapp, tmp_path):
+    from tplay.ui import SettingsDialog
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "refused")
+        dialog = SettingsDialog(win.settings, win)
+        dialog.talio_token.setText("DEV-1")
+        dialog.accept()
+        assert win.talio.error_kind == "" and win.talio.last_error == ""
+        win.settings_changed()
+        assert win.talio.timer.interval() == talio.POLL_SECONDS * 1000
+        assert wait(lambda: win.talio.last_ok is not None)                # tried again at once
+    finally:
+        stop(win, fake)
+
+
+def test_join_again_uses_the_typed_code(qapp, tmp_path):
+    from tplay.ui import SettingsDialog
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        dialog = SettingsDialog(win.settings, win)
+        dialog.talio_code.setText("abcd2345")
+        dialog.talio_join_again_clicked()
+        assert win.settings["talio_join_code"] == "ABCD-2345"
+        assert win.settings["talio_token"].startswith("tp_")
+        dialog.talio_refresh.stop()
+    finally:
+        stop(win, fake)
+
+
+def test_a_failing_config_version_is_not_applied_every_sync(qapp, tmp_path, monkeypatch):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        calls = []
+        def broken(*a, **k):
+            calls.append(1)
+            raise RuntimeError("bad")
+        monkeypatch.setattr(win, "apply_talio_config", broken)
+        fake.answer = {"config_version": "v1", "config": {"max_volume": 70}}
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        for count in (1, 2):
+            win.talio.sync_now()
+            assert wait(lambda: len(fake.received) == count and not win.talio.busy)
+        assert len(calls) == 1
+    finally:
+        stop(win, fake)

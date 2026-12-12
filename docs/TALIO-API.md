@@ -19,8 +19,9 @@ Talio should store only a hash of each token, allow revoking it, and identify th
 
 Headers: `Authorization: Bearer <device token>`, `Content-Type: application/json`, `User-Agent: T-Play/<version>`.
 HTTPS only (T-Play refuses plain http except to 127.0.0.1/localhost for testing). Reply `401` or `403` for an
-unknown or revoked token; T-Play then shows "Talio did not accept the device token". Any other non-200 reply
-is treated as "not reached" and retried at the next sync.
+unknown or revoked token; T-Play then shows "Talio did not accept the device token" and a **Join again**
+button (see "Refused devices and wrong join codes" below). Any other non-200 reply is treated as "not reached"
+and retried at the next sync.
 
 ### What T-Play sends
 
@@ -200,3 +201,46 @@ The `status` each zone reports now also holds `shuffle`, `repeat`, `queue` (up t
 `email_ready`, `start_at_login`, `delay` (`on`, `playing`, `minutes`), `settings_file`, `log` (the last lines of t-play.log), `backup` (`on`, `state`: off / recording / offline / unsupported, `playing`,
 `saved_minutes`, `kbps`, `drops_hour`, `drops_today`, `low_data`), `recording_line` (the status line shown in the app), and `settings`: the current value on the computer of every key Talio can set (the
 playlists are left out when they are very large).
+
+## Changes in 0.5.4 (the "fix all errors" release)
+
+### Big parts of `status` are sent only when they change
+
+`status.settings`, `status.queue` and `status.log` are no longer in every sync (the settings could be 400 KB, about
+1 GB a day per zone). T-Play sends each of them in the **first** sync after it starts, whenever it **changes**, at
+least every **10 minutes**, and when Talio **asks** for it: add `"want": ["settings", "queue", "log"]` (any of the
+three) to the answer and the next sync carries them. After a failed sync (Talio not reached) T-Play sends all three
+again. **Talio must keep the last value it received** for each of the three and show that when the field is missing.
+`status.queue_size` and `status.current` are still in every sync. `event: "shutdown"` carries none of the three.
+
+### Refused devices and wrong join codes
+
+* `403` with `"join_error": true` means the **join code** was not accepted. T-Play shows that, and **stops sending
+  `device.join_code`** until the user types a different code. (Any other `403`, and every `401`, means the device key
+  is refused or unknown.)
+* After a `401` or other `403` T-Play asks again only every **10 minutes** (not every 30 seconds). Settings shows
+  "Refused in Talio" with a **Join again** button that makes a new device key (and uses the typed join code, if
+  there is one). The first good answer puts the sync back to `poll_seconds`.
+
+### Results of settings that could not be applied
+
+If T-Play fails to apply `config`, it still runs the `commands` of the same answer and adds one entry to the next
+sync's `results`: `{"id": "config", "ok": false, "error": "…", "config_error": "…"}`.
+
+### Schedule, announcements and hours are checked
+
+Every schedule item, announcement and day of the opening hours in `config` is checked before it is saved. Items
+that are not well formed are dropped (not an error): a `days` or `times` that is not a list counts as empty, an `id`
+that is not a number counts as 0, and a time must be `HH:MM` with hours 00–23 and minutes 00–59 (`24:00` is allowed
+as an end). `"07:75"` and `"7:5"` are refused. A one-off event may send `"days": null` or `[]` when it has a `date`.
+
+### Volume bands with the same `from` and `to`
+
+A band with `from` equal to `to` (for example `"00:00"` to `"00:00"`) applies **all day**, as in the schedule.
+
+### Why something did not work (`error` fields)
+
+The `status` now says why a part failed, so a venue can be diagnosed from Talio: `status.smooth.error` and
+`status.backup.error` (why the live stream could not be read or recorded; empty when fine), `status.awake`
+(`{"on", "error"}`: keeping the computer awake) and `status.download_error` (the last failed download). The same
+reasons are written once each to `t-play.log`.

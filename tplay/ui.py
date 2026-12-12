@@ -7,7 +7,6 @@ Now playing view.
 """
 
 import datetime as dt
-DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
 import os
 import time
 import random
@@ -26,6 +25,10 @@ from .playlist import Track, is_downloadable, is_url, load_source, network_link,
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
                       play_button, set_play_state, style_sheet, text_button)
 
+DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
+SMOOTH_FAILS = 2             # failures in a row through the smooth server before a station is played directly
+FALLBACK_RETRY_S = 300       # the queue that would not play is tried again this often while the fallback folder plays
+SMOOTH_OFF_S = 600           # ...and for how long (seconds)
 GB = 1024 ** 3
 
 
@@ -152,6 +155,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.failed = set()       # urls whose download failed
         self.active = False       # a track has been handed to the player
         self.errors_in_row = 0
+        self.fallback_of = None         # (queue, current) the music that was replaced by the fallback folder
+        self.fallback_why = ""          # "closed" (quiet closing music) or "errors" (nothing in the queue played)
+        self.fallback_probe = None      # None, "running", or the answer (True/False) of the background check
+        self.fallback_retry_at = 0.0    # when the real queue is tried again after "errors"
         self.on_fallback = False
         self.on_backup = False          # playing the offline backup of a live stream
         self.on_delay = False           # playing a live stream a few minutes behind, from the recording
@@ -160,6 +167,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.delay_playing = 0             # minutes behind live delay mode plays now
         self.smooth_server = None      # live streams through a buffer in memory (smooth.py)
         self.smooth_link = ""          # the station played through it now
+        self.smooth_fails = {}         # station link -> failures in a row through the smooth server
+        self.smooth_off_until = {}     # station link -> play it directly (no smooth server) until then
         from .awake import KeepAwake
         self.awake = KeepAwake()       # the computer does not go to sleep while the music plays (8 Dec 2026)
         self.awake_off = QtCore.QTimer(self)
@@ -190,7 +199,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clock = dt.datetime.now          # replaced in tests
         self.manual_until = None              # music changed by hand: the schedule waits until this time
         self.scheduled_key = None             # the schedule item now applied ("closed" when closed)
-        self.volume_before_closed = None
         self.schedule_timer = QtCore.QTimer(self)
         self.schedule_timer.timeout.connect(self.run_schedule)
         self.schedule_timer.start(15000)
@@ -257,6 +265,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.first_schedule_run.setSingleShot(True)
         self.first_schedule_run.timeout.connect(self.run_schedule)
         self.first_schedule_run.start(500)
+        self.first_login_check = QtCore.QTimer(self)    # a few seconds after start: the login entry is looked at
+        self.first_login_check.setSingleShot(True)
+        self.first_login_check.timeout.connect(self.check_login_entry)
+        self.first_login_check.start(6000)
 
     # ---- layout -----------------------------------------------------------
 
@@ -918,8 +930,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self.np_buffer.setText(text)
         self.buffer_icon.setVisible(bool(text))
 
+    @property
+    def volume_before_closed(self):
+        """The volume from before quiet closing music (None: none). Kept in the settings, so a restart during closing
+        hours does not mistake the quiet 20% for the venue's volume."""
+        value = self.settings["volume_before_closed"]
+        return value if value >= 0 else None
+
+    @volume_before_closed.setter
+    def volume_before_closed(self, value):
+        self.settings["volume_before_closed"] = -1 if value is None else int(value)
+
+    @property
+    def on_fallback(self):
+        return self._on_fallback
+
+    @on_fallback.setter
+    def on_fallback(self, value):
+        self._on_fallback = bool(value)
+        if not value:
+            self.fallback_of, self.fallback_why = None, ""     # other music was chosen: nothing to go back to
+
     def save_queue(self):
         queue, current = self.backup_of if self.on_backup and self.backup_of else (self.queue, self.current)
+        if self.on_fallback and self.fallback_of and not (self.on_backup and self.backup_of):
+            queue, current = self.fallback_of           # the venue's own queue is saved, not the stand-in music
         self.settings["queue"] = [asdict(track) for track in queue]
         self.settings["current"] = current
         try:
@@ -1112,6 +1147,78 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_downloads()
         self.refresh()
 
+    def check_login_entry(self):
+        """Once after start: copies of T-Play.exe in the Windows Startup folder cannot start (see
+        autostart.broken_startup_copies); and the "open at login" entry must hold this T-Play's command."""
+        from . import applog
+        try:
+            if sys.platform == "win32":
+                self.offer_startup_copy_cleanup()
+            if self.settings["start_at_login"] and getattr(sys, "frozen", False) and not self.quitting:
+                if autostart.reconcile(zone=self.zone):
+                    applog.write("The open-at-login entry was missing or old: written again for %s"
+                                 % (self.zone or "the main window"))
+        except Exception as error:
+            applog.write("login entry check failed: %s" % error)
+
+    def offer_startup_copy_cleanup(self):
+        """T-Play.exe copied on its own into the Startup folder fails at every login (it needs the _internal folder
+        beside it). Offer to move it away and turn on T-Play's own "Open T-Play when I log in"."""
+        from . import applog
+        found = [path for folder in autostart.startup_folders() for path in autostart.broken_startup_copies(folder)]
+        declined = os.path.join(zones.base_dir(), "startup-copy-declined")      # one answer for every zone
+        if not found or os.path.exists(declined):
+            return False
+        # Once per login for all the zone windows of this computer: the first one asks, the others find the mark.
+        mark = os.path.join(zones.base_dir(), "startup-copy-asked")
+        try:
+            if time.time() - os.path.getmtime(mark) < 6 * 3600:
+                return False
+            os.utime(mark)
+        except OSError:
+            try:
+                os.makedirs(os.path.dirname(mark), exist_ok=True)
+                open(mark, "w").close()
+            except OSError:
+                pass
+        answer = QtWidgets.QMessageBox.question(
+            self, APP_NAME,
+            "A copy of T-Play in your Windows Startup folder cannot start, because T-Play needs the other files it "
+            "was installed with (Windows says \"Failed to load Python DLL\"):\n\n%s\n\nMove it away and use T-Play's "
+            "own \"Open T-Play when I log in\" instead? (The copy is kept in %s.)"
+            % ("\n".join(found), self.removed_startup_folder()))
+        if answer != QtWidgets.QMessageBox.Yes:
+            self.decline_startup_copy()                              # not asked again
+            return False
+        failed = []
+        for path in found:
+            try:
+                applog.write("Startup folder copy moved to %s" % autostart.set_aside(path, self.removed_startup_folder()))
+            except OSError as error:
+                applog.write("Startup folder copy %s could not be moved: %s" % (path, error))
+                failed.append((path, error))
+        if failed:
+            self.decline_startup_copy()                              # said once, plainly; not asked again
+            QtWidgets.QMessageBox.warning(
+                self, APP_NAME, "T-Play could not move these files (Windows says: %s):\n\n%s\n\nThey are in a folder "
+                "that needs an administrator. Ask an administrator to delete them, or delete them yourself from "
+                "File Explorer (press Win+R and type shell:startup, or shell:common startup)."
+                % (failed[0][1], "\n".join(p for p, _e in failed)))
+        if not self.settings["start_at_login"]:
+            self.set_startup(True)
+        return True
+
+    def decline_startup_copy(self):
+        try:
+            os.makedirs(zones.base_dir(), exist_ok=True)
+            open(os.path.join(zones.base_dir(), "startup-copy-declined"), "w").close()
+        except OSError:
+            pass
+
+    def removed_startup_folder(self):
+        return os.path.join(os.environ.get("APPDATA") or os.path.dirname(self.settings.directory), "T-Play",
+                            "removed-startup")
+
     def set_startup(self, on):
         try:
             (autostart.enable if on else autostart.disable)(zone=self.zone)
@@ -1236,7 +1343,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 source = self.stream_link(track.source)
                 self.smooth_link = ""
                 from . import smooth
-                if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH"):
+                if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH") \
+                        and time.time() >= self.smooth_off_until.get(source, 0):
                     # Through T-Play's buffer in memory: drops shorter than it are never heard (8 Dec 2026).
                     if self.smooth_server is None:
                         self.smooth_server = smooth.SmoothServer()
@@ -1352,7 +1460,10 @@ class MainWindow(QtWidgets.QMainWindow):
         now = self.clock().strftime("%H:%M")
         for band in self.settings["volume_bands"] or []:
             start, end = band.get("from", ""), band.get("to", "")
-            inside = start <= now < end if start <= end else (now >= start or now < end)
+            if start == end:
+                inside = True                   # the same time twice: all day, as in the schedule
+            else:
+                inside = start <= now < end if start < end else (now >= start or now < end)
             if inside:
                 low, high = max(low, int(band.get("min", 0))), min(high, int(band.get("max", 100)))
                 break
@@ -1491,7 +1602,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.recorder.state == "recording" and self.recorder.url == self.queue[self.current].source:
             return False                # the stream still answers: only the player stumbled, so reconnect
         live = self.queue[self.current]
-        found = streambackup.pieces(self.backup_folder(), live.source)
+        found = streambackup.usable_pieces(self.backup_folder(), live.source)
         if not found:
             return False
         name = live.title or "Live stream"
@@ -1532,7 +1643,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not (s["stream_backup_on"] and s["stream_delay_on"]) or time.time() < self.delay_off_until \
                 or not streambackup.can_record(url):
             return False
-        found = streambackup.pieces(self.backup_folder(), url)
+        found = streambackup.usable_pieces(self.backup_folder(), url)
         if not found:
             return False
         now, delay = time.time(), s["stream_delay_minutes"] * 60
@@ -1546,7 +1657,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """How far behind live delay mode can play now: the minutes recorded without a gap, up to the chosen delay.
         Played in order from there, every internet drop adds its length to the delay, so the protection grows."""
         from . import streambackup
-        found = streambackup.pieces(self.backup_folder(), url)
+        found = streambackup.usable_pieces(self.backup_folder(), url)
         target, now = self.settings["stream_delay_minutes"], time.time()
         recent = sorted((start for start, _p in found if start >= now - (target + 2) * streambackup.SEGMENT_S), reverse=True)
         run, last = 0, now
@@ -1560,7 +1671,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from . import streambackup
         if self.delay_server is None:
             self.delay_server = streambackup.DelayServer(self.backup_folder())
-        found = streambackup.pieces(self.backup_folder(), url)
+        found = streambackup.usable_pieces(self.backup_folder(), url)
         ext = ".mp3"
         if found:
             piece = self.open_backup_piece(streambackup.queue_source(found[-1][1]))
@@ -1593,6 +1704,19 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if self.start_backup():
             return
+        if self.smooth_link:
+            # The station did not play through the smooth server (it answered 503, or stopped at once): after
+            # two failures in a row play it directly for a while, as the player did before smooth streams.
+            link = self.smooth_link
+            self.smooth_fails[link] = self.smooth_fails.get(link, 0) + 1
+            if self.smooth_fails[link] >= SMOOTH_FAILS:
+                from . import applog
+                applog.write("Smooth stream failed %d times (%s); playing the station directly for %d minutes"
+                             % (self.smooth_fails[link], self.player.error_text() or "no sound", SMOOTH_OFF_S // 60))
+                self.smooth_fails[link] = 0
+                self.smooth_off_until[link] = time.time() + SMOOTH_OFF_S
+                self.play_index(self.current, reason="reconnect")
+                return
         reason = self.player.error_text() or ("The stream ended." if self.player.ended() else "")
         self.player.stop()
         self.active = False
@@ -1712,7 +1836,11 @@ class MainWindow(QtWidgets.QMainWindow):
         folder = self.settings["fallback_folder"]
         tracks = scan_folder(folder) if folder and os.path.isdir(folder) and not self.on_fallback else []
         if tracks:
+            real = (self.queue, self.current)
             self.queue, self.on_fallback = tracks, True
+            self.fallback_of, self.fallback_why = real, "errors"
+            self.fallback_retry_at = time.time() + FALLBACK_RETRY_S
+            self.fallback_probe = None
             self.play_index(0)
         else:
             self.player.stop()
@@ -1720,12 +1848,62 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_playing_ui(False)
             self.statusBar().showMessage("None of the songs in the queue could be played.", 10000)
 
+    def probe_queue(self, tracks):
+        """(background thread) Sets fallback_probe to True when the venue's queue should play again: a song of it
+        is a file that exists, or a link that answers."""
+        try:
+            self.fallback_probe = bool(self.queue_reachable(tracks))
+        except Exception:
+            self.fallback_probe = False
+
+    def queue_reachable(self, tracks):
+        import urllib.request
+        for track in tracks[:3]:
+            if not is_url(track.source):
+                if os.path.exists(track.source):
+                    return True
+                continue
+            try:
+                request = urllib.request.Request(track.source, headers={"User-Agent": "T-Play"})
+                from .net import ssl_context
+                with urllib.request.urlopen(request, timeout=5, context=ssl_context()) as response:
+                    response.read(1)
+                return True
+            except Exception:
+                pass
+        return False
+
+    def restore_from_fallback(self):
+        """Go back to the queue that was replaced by the fallback folder (a failed queue, or quiet closing music)."""
+        held = self.fallback_of
+        if not held or not held[0]:
+            self.on_fallback = False
+            return
+        queue, current = held
+        self.on_fallback = False                 # (this forgets the held queue)
+        self.queue, self.current, self.errors_in_row = list(queue), min(max(0, current), len(queue) - 1), 0
+        self.play_index(self.current, reason="schedule: open" if self.scheduled_key == "closed" else "retry")
+
     def tick(self):
         if self.settings["volume_bands"] and self.volume_range() != getattr(self, "limits_now", None):
             self.apply_limits()                     # a new time band began: the volume moves into it
             self.set_volume(self.settings["volume"])
         if not self.active:
             return
+        if self.on_fallback and self.fallback_why == "errors" and self.fallback_of:
+            # The venue's queue is tried again only when its links answer (checked in the background), so the
+            # fallback music is never interrupted for a queue that still fails.
+            if self.fallback_probe is None and time.time() >= self.fallback_retry_at:
+                self.fallback_probe = "running"
+                held = list(self.fallback_of[0])
+                threading.Thread(target=self.probe_queue, args=(held,), daemon=True).start()
+            elif self.fallback_probe is True:
+                self.fallback_probe = None
+                self.restore_from_fallback()
+                return
+            elif self.fallback_probe is False:
+                self.fallback_probe = None
+                self.fallback_retry_at = time.time() + FALLBACK_RETRY_S
         live = bool(self.queue) and self.is_live(self.queue[self.current])
         if live and (self.player.failed() or self.player.ended()):
             # A hotel zone or radio station should stay on its own stream, so reconnect it.
@@ -1739,6 +1917,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.errors_in_row = 0
                 if self.player.time_ms() > 10000:
                     self.retry_delay = 3
+                    self.smooth_fails.clear()
                 self.apply_meta()
                 self.maybe_crossfade(live)
             self.update_buffer_line()
@@ -1797,6 +1976,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
             self.restart_noise()
+            if not self.settings["keep_awake"]:
+                self.awake.set(False)           # from Talio too: sleep is allowed at once, not after 2 minutes
             self.update_recording()
             if not self.settings["stream_backup_on"]:
                 self.stop_backup()
@@ -1908,14 +2089,19 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             key = "closed" if closed else None
         if key is None:
-            if self.scheduled_key == "closed" and not self.active and self.queue:
+            if self.scheduled_key == "closed" and (not self.active or self.on_fallback) and \
+                    (self.queue or self.fallback_of):
                 # Opening time with nothing scheduled: the music that played before closing starts again (it stayed
-                # silent all day before, 8 Dec 2026: "the scheduler still does not work well").
+                # silent all day before, 8 Dec 2026: "the scheduler still does not work well"). With quiet closing
+                # music, that is the queue that was playing before closing, not the quiet folder.
                 if self.volume_before_closed is not None:
                     self.volume.setValue(self.volume_before_closed)
                     self.volume_before_closed = None
-                self.on_fallback = False
-                self.play_index(self.current, reason="schedule: open")
+                if self.on_fallback and self.fallback_of:
+                    self.restore_from_fallback()
+                else:
+                    self.on_fallback = False
+                    self.play_index(self.current, reason="schedule: open")
             self.scheduled_key = None      # open, nothing scheduled: the last music keeps playing
             return
         if key == self.scheduled_key:
@@ -1977,7 +2163,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.settings["closed_mode"] == "quiet" and folder and os.path.isdir(folder) and scan_folder(folder):
             if self.volume_before_closed is None:
                 self.volume_before_closed = self.volume.value()
+            held = (self.queue, self.current) if not self.on_fallback else self.fallback_of
             self.queue, self.current, self.on_fallback = scan_folder(folder), 0, True
+            self.fallback_of, self.fallback_why = held, "closed"
             self.volume.setValue(20)
             self.play_index(0)
             self.statusBar().showMessage("Closed: playing quiet music.", 15000)
@@ -2148,7 +2336,11 @@ class MainWindow(QtWidgets.QMainWindow):
             values["playlists"] = {str(name): [t for t in tracks if isinstance(t, dict) and t.get("source")]
                                    for name, tracks in values["playlists"].items() if isinstance(tracks, list)}
         self.save_queue()
-        backup.make(self.settings.directory, "before-talio")
+        try:
+            backup.make(self.settings.directory, "before-talio")
+        except Exception as error:                      # a full or locked disk must not stop the new settings
+            from . import applog
+            applog.write("backup before Talio's settings failed: %s" % error)
         taken = self.settings.update(values, CONFIG_KEYS)
         self.settings["talio_config_version"] = version
         if "max_volume" in taken or "volume" in taken or "volume_bands" in taken:
@@ -2157,7 +2349,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if "playlists" in taken:
             self.rebuild_playlists()
         self.save_queue()
-        self.reload_schedule()
+        self.reload_schedule(from_disk=False)           # the schedule just received, not what is on the disk
         if taken:
             self.settings_changed(talio=False)
             self.statusBar().showMessage("Settings updated from Talio: %s." % ", ".join(taken), 15000)
@@ -2188,13 +2380,17 @@ class MainWindow(QtWidgets.QMainWindow):
         status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
                             "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0,
                             "kbps": info["kbps"], "drops_hour": info["drops_hour"], "drops_today": info["drops_today"],
-                            "low_data": bool(live_url and info["link"] and info["link"] != live_url)}
+                            "low_data": bool(live_url and info["link"] and info["link"] != live_url),
+                            "error": info["error"]}
         status["recording_line"] = self.recording_line()
         smooth_info = self.smooth_server.info(self.smooth_link) if self.smooth_server and self.smooth_link else None
         status["smooth"] = {"on": bool(s["stream_buffer_s"]), "seconds": s["stream_buffer_s"],
                             "playing": bool(smooth_info) and not self.on_delay and not self.on_backup,
                             "state": (smooth_info or {}).get("state", ""), "depth": (smooth_info or {}).get("depth", 0),
-                            "drops_hour": (smooth_info or {}).get("drops_hour", 0)}
+                            "drops_hour": (smooth_info or {}).get("drops_hour", 0),
+                            "error": (smooth_info or {}).get("error", "")}
+        status["awake"] = {"on": bool(self.awake.on), "error": self.awake.last_error}
+        status["download_error"] = self.downloader.last_error
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -2224,12 +2420,14 @@ class MainWindow(QtWidgets.QMainWindow):
                     streams=status["streams"], fallback_folder=self.settings["fallback_folder"])
         return data
 
-    def reload_schedule(self):
-        """Another window changed this zone's schedule: read it again and act on it."""
-        from .settings import Settings
-        fresh = Settings(self.settings.directory)
-        for key in PLAN_KEYS + ("announce_duck",):
-            self.settings[key] = fresh[key]
+    def reload_schedule(self, from_disk=True):
+        """Another window changed this zone's schedule: read it again and act on it. In-process callers (Talio)
+        pass from_disk=False: the settings in memory are newer than the disk when a save has failed."""
+        if from_disk:
+            from .settings import Settings
+            fresh = Settings(self.settings.directory)
+            for key in PLAN_KEYS + ("announce_duck",):
+                self.settings[key] = fresh[key]
         self.run_schedule(force=True)
         if self.pages.currentIndex() == self.PAGE_SCHEDULE:
             self.schedule_page.refresh()
@@ -2668,6 +2866,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_state = label(connection.describe() if connection else "Off", "soft", word_wrap=True)
         talio_now = text_button("Connect now")
         talio_now.clicked.connect(self.talio_connect_now)
+        self.talio_join_again = text_button("Join again")
+        self.talio_join_again.setToolTip("Make a new device key and join Talio again, for example after the player "
+                                         "was refused or deleted in Talio.")
+        self.talio_join_again.clicked.connect(self.talio_join_again_clicked)
+        self.talio_manual_until = 0.0   # the text of the last "Connect now" stays a little while
+        self.talio_join_again.setVisible(bool(connection) and connection.error_kind == "refused")
+        self.talio_refresh = QtCore.QTimer(self)
+        self.talio_refresh.timeout.connect(self.refresh_talio_state)
+        self.talio_refresh.start(2000)
+        self.finished.connect(self.talio_refresh.stop)
         self.network_key = QtWidgets.QLineEdit(settings["network_key"])
         self.network_key.setPlaceholderText("Same key on every T-Play computer")
         self.network_key.setMaximumWidth(260)
@@ -2862,7 +3070,7 @@ class SettingsDialog(QtWidgets.QDialog):
                              note="Made by T-Play itself: this zone joins Talio and waits until an administrator "
                                   "approves it (T-Play Controller › Players). Kept on this computer, never exported."),
                          row("Talio address", self.talio_url),
-                         row("Status", self.talio_state, talio_now),
+                         row("Status", self.talio_state, talio_now, self.talio_join_again),
                          spacing=0)
         body = vbox(label("STARTUP", "section"),
                     row("Open T-Play when I log in", self.login),
@@ -3051,10 +3259,31 @@ class SettingsDialog(QtWidgets.QDialog):
             if self.menu.item(row).text() == title:
                 self.menu.setCurrentRow(row)
 
+    def refresh_talio_state(self):
+        """The status line follows the connection while this window is open (it was set once, when it opened)."""
+        connection = getattr(self.parent(), "talio", None)
+        if connection is None:
+            return
+        if time.time() >= self.talio_manual_until:
+            self.talio_state.setText(connection.describe())
+        self.talio_join_again.setVisible(connection.error_kind == "refused")
+
+    def talio_join_again_clicked(self):
+        connection = getattr(self.parent(), "talio", None)
+        if connection is None:
+            return
+        from .talio import clean_code
+        self.settings["talio_join_code"] = clean_code(self.talio_code.text())      # the code typed here, if any
+        connection.join_again()
+        self.talio_token.setText(self.settings["talio_token"])
+        self.talio_manual_until = 0.0
+        self.refresh_talio_state()
+
     def talio_connect_now(self):
         """Try the Talio connection with what is typed now, and show the answer."""
         from . import talio
         from .netcontrol import call_waiting
+        self.talio_manual_until = time.time() + 15
         window = self.parent()
         if not self.talio_token.text().strip():
             import secrets
@@ -3241,6 +3470,12 @@ class SettingsDialog(QtWidgets.QDialog):
         name, ok = QtWidgets.QInputDialog.getItem(self, "Add zone", "Zone name (choose one or type your own):",
                                                   ideas or [""], 0, True)
         name = zones.safe_name(name)
+        same = zones.existing_zone(name) if ok and name else ""
+        if same and same != name:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "There is already a zone called “%s”. Zone names are the same when only the letters "
+                                "differ in upper or lower case, so that zone opens instead." % same)
+            name = same
         if ok and name:
             zones.launch(name)
             QtWidgets.QMessageBox.information(
@@ -3300,10 +3535,13 @@ class SettingsDialog(QtWidgets.QDialog):
         s["shuffle"] = self.shuffle.isChecked()
         s["level_loudness"] = self.level.isChecked()
         s["talio_on"] = self.talio_on.isChecked()
+        before = (s["talio_token"], s["talio_join_code"], s["talio_url"])
         s["talio_token"] = self.talio_token.text().strip()
         from .talio import clean_code
         s["talio_join_code"] = clean_code(self.talio_code.text())
         s["talio_url"] = self.talio_url.text().strip() or s["talio_url"]
+        if before != (s["talio_token"], s["talio_join_code"], s["talio_url"]) and hasattr(self.parent(), "talio"):
+            self.parent().talio.reset_errors()      # a fix was typed: try it at once, not after 10 minutes
         s["max_volume"] = self.max_volume.value()
         s["crossfade_s"] = self.crossfade.value()
         s["play_log"] = self.log_on.isChecked()

@@ -1,0 +1,20 @@
+T-Play, portable folder
+=======================
+
+Keep this whole folder together. T-Play.exe needs the "_internal" folder that is next to it.
+
+Do NOT copy T-Play.exe on its own (for example into the Windows Startup folder, or onto the desktop). A copy
+without the "_internal" folder cannot start. Windows then shows an error like:
+
+    Failed to load Python DLL '...\Startup\_internal\python312.dll'
+
+To open T-Play when you log in:
+  1. Open T-Play from this folder.
+  2. Go to Settings and turn on "Open T-Play when I log in".
+
+To have a shortcut instead (on the desktop, or in the Startup folder), right-click T-Play.exe and choose
+"Show more options > Create shortcut" (Windows 11) or "Create shortcut" (Windows 10), and put the shortcut
+where you want it. A shortcut is fine; the exe itself must stay in this folder.
+
+The installer (T-Play-Windows-Setup.exe) is easier: it puts T-Play in the Start menu and removes such broken
+copies from the Startup folder.

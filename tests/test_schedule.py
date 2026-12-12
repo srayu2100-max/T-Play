@@ -115,3 +115,42 @@ def test_a_line_outside_the_opening_hours_says_what_really_plays():
     assert "open 07:00-23:00 on Sat: it plays 07:00-11:00 only" in note and "closed on Sun" in note
     assert sc.hours_note({"start": "08:00", "end": "11:00", "days": [0], "date": ""}, hours) == ""
     assert sc.hours_note({"start": "06:00", "end": "11:00", "days": [0], "date": ""}, None) == ""
+
+
+import pytest
+
+
+@pytest.mark.parametrize("days", [None, 5, "0,1", [7, -1], {"a": 1}, [True]])
+@pytest.mark.parametrize("ident", ["abc", None, 1.5, [1], float("inf")])
+@pytest.mark.parametrize("date", ["", "2026-12-24", 5, None])
+def test_clean_item_never_raises(days, ident, date):
+    odd = {"id": ident, "kind": "playlist", "source": "x", "days": days, "date": date, "start": "09:00", "end": "10:00"}
+    result = sc.clean_item(odd)
+    assert result is None or isinstance(result, dict)
+    if date == "2026-12-24" and result:
+        assert result["days"] == [] or all(0 <= d <= 6 for d in result["days"])
+    sc.clean_items([odd, None, 5, "x", {"start": 900}])
+
+
+@pytest.mark.parametrize("start", [None, 900, ["09:00"], "9", "09:00"])
+@pytest.mark.parametrize("times", [None, "09:00", [900], ["09:00", None, 5], {"a": 1}])
+@pytest.mark.parametrize("days", [None, 5, "0,1", [1]])
+def test_clean_announcement_never_raises(start, times, days):
+    odd = {"id": "abc", "source": "x.mp3", "days": days, "date": "", "times": times, "start": start}
+    result = sc.clean_announcement(odd)
+    assert result is None or isinstance(result, dict)
+
+
+def test_a_one_off_event_with_null_days_is_kept():
+    result = sc.clean_item({"id": 3, "kind": "playlist", "source": "x", "days": None, "date": "2026-12-24",
+                            "start": "09:00", "end": "10:00"})
+    assert result["days"] == [] and result["date"] == "2026-12-24"
+    assert sc.active_item(dt.datetime(2026, 12, 24, 9, 30), [result])["source"] == "x"
+
+
+def test_minutes_rejects_bad_times():
+    for good, value in (("07:30", 450), ("7:30", 450), ("00:00", 0), ("23:59", 1439), ("24:00", 1440)):
+        assert sc.minutes(good) == value
+    for bad in ("07:75", "7:5", "24:01", "25:00", "07:60", "-1:30", "07:30:00", "", "abc", None, 730, "07:3"):
+        assert sc.minutes(bad) is None
+    assert sc.clean_item({"kind": "playlist", "source": "x", "days": [0], "start": "07:75", "end": "09:00"}) is None

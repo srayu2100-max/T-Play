@@ -131,3 +131,143 @@ def test_tplay_plays_live_streams_through_the_buffer(tmp_path, monkeypatch):
         win.control.close()
         win.close()
         station.close()
+
+
+# ---- Shoutcast v1 ("ICY 200 OK"), non-audio answers, the direct fallback -------------------------------------------
+
+import socket
+
+
+class RawStation:
+    """A station that writes the whole answer itself, so it can start with "ICY 200 OK" or send a login page first.
+    answers: a list of (status line + headers as bytes, sends audio); the last one repeats."""
+
+    def __init__(self, answers):
+        self.answers, self.connections = answers, 0
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.running = True
+        self.url = "http://127.0.0.1:%d/stream" % self.sock.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while self.running:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.answer, args=(conn,), daemon=True).start()
+
+    def answer(self, conn):
+        with conn:
+            self.connections += 1
+            index = min(self.connections, len(self.answers)) - 1
+            head, audio = self.answers[index]
+            try:
+                conn.settimeout(5)
+                conn.recv(4096)
+                conn.sendall(head)
+                while audio and self.running:
+                    conn.sendall(b"\x42" * (RATE // 10))
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+    def close(self):
+        self.running = False
+        self.sock.close()
+
+
+ICY = b"ICY 200 OK\r\nContent-Type: audio/mpeg\r\nicy-br: 128\r\n\r\n"
+LOGIN_PAGE = b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>Please log in to the hotel Wi-Fi</html>"
+
+
+def test_icy_status_line_station_plays():
+    station = RawStation([(ICY, True)])
+    server = smooth.SmoothServer()
+    try:
+        response = urllib.request.urlopen(server.url(station.url, 5), timeout=30)
+        assert response.status == 200
+        data = response.read(RATE)
+        assert data and set(data) == {0x42}
+        response.close()
+        assert server.info(station.url)["state"] == "playing"
+    finally:
+        server.close()
+        station.close()
+
+
+def test_feed_recovers_after_a_non_audio_answer():
+    station = RawStation([(LOGIN_PAGE, False), (ICY, True)])
+    server = smooth.SmoothServer()
+    try:
+        started = time.time()
+        response = urllib.request.urlopen(server.url(station.url, 5), timeout=40)
+        assert response.status == 200 and response.read(1000)
+        assert time.time() - started < 30
+        assert station.connections >= 2
+        response.close()
+    finally:
+        server.close()
+        station.close()
+
+
+def test_a_feed_whose_thread_ended_is_replaced(monkeypatch):
+    monkeypatch.setattr(smooth, "MAX_NON_AUDIO", 2)
+    station = RawStation([(LOGIN_PAGE, False)])
+    feed = smooth.Feed(station.url, 5)
+    try:
+        deadline = time.time() + 15
+        while not feed.stop.is_set() and time.time() < deadline:
+            time.sleep(0.1)
+        assert feed.stop.is_set() and feed.state == "unsupported"
+        assert "not audio" in feed.last_error
+    finally:
+        station.close()
+    server = smooth.SmoothServer()
+    try:
+        server.feeds[station.url] = feed                  # the dead feed is in the table...
+        assert server.feed(station.url, 5) is not feed    # ...and the next listener gets a new one
+    finally:
+        server.close()
+
+
+def test_feed_keeps_last_error():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()                                           # nothing listens here
+    feed = smooth.Feed("http://127.0.0.1:%d/x" % port, 5)
+    try:
+        deadline = time.time() + 3
+        while not feed.info()["error"] and time.time() < deadline:
+            time.sleep(0.05)
+        assert feed.info()["error"]
+    finally:
+        feed.stop.set()
+
+
+def test_after_two_failures_the_station_plays_directly(tmp_path, monkeypatch):
+    import pytest
+    pytest.importorskip("PySide6")
+    from PySide6 import QtWidgets
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from test_netcontrol import make_window
+    from tplay.playlist import Track
+    monkeypatch.delenv("TPLAY_NO_SMOOTH", raising=False)
+    win = make_window(tmp_path, "Lobby")
+    link = "http://127.0.0.1:9/stream"
+    try:
+        win.queue = [Track(link, "Lobby radio", "")]
+        for _ in range(2):
+            win.play_index(0)
+            assert win.player.played[-1].startswith("http://127.0.0.1:") and win.player.played[-1].endswith("/30/live")
+            win.player.state = "failed"                     # the smooth server answered 503
+            win.tick()
+        win.play_index(0)
+        assert win.player.played[-1] == link               # the third time the player gets the station itself
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

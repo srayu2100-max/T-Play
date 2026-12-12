@@ -47,3 +47,16 @@ def test_staff_stay_inside_the_band_of_the_hour(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_equal_from_to_means_all_day(qapp, tmp_path):
+    win = make_window(tmp_path, "Pool")
+    try:
+        win.settings.update({"max_volume": 100, "volume_bands": [{"from": "00:00", "to": "00:00", "min": 10, "max": 50}]})
+        for hour in (0, 9, 23):
+            win.clock = lambda hour=hour: dt.datetime(2026, 12, 8, hour, 15)
+            assert win.volume_range() == (10, 50)
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

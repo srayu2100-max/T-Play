@@ -1,6 +1,7 @@
 """Window logic, run without a screen and with a stand-in player."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -646,3 +647,75 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
             break
         time.sleep(0.01)
     assert not w.update_progress.isVisibleTo(w.update_bar)        # downloaded: on to installing
+
+
+def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypatch):
+    from tplay import autostart
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / "T-Play.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from tplay import zones
+    monkeypatch.setattr(zones, "base_dir", lambda: str(tmp_path / "base"))
+    enabled = []
+    monkeypatch.setattr(autostart, "enable", lambda *a, **k: enabled.append(k.get("zone", "")))
+    asked = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No))
+    assert window.offer_startup_copy_cleanup() is False                    # "No": nothing is touched
+    assert (startup / "T-Play.exe").exists() and not enabled and "Failed to load Python DLL" in asked[0]
+    assert (tmp_path / "base" / "startup-copy-declined").exists()          # No: not asked again, in any zone
+    assert window.offer_startup_copy_cleanup() is False
+    assert len(asked) == 1
+    os.remove(tmp_path / "base" / "startup-copy-declined")
+    os.remove(tmp_path / "base" / "startup-copy-asked")                     # (a later login)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
+    assert window.offer_startup_copy_cleanup() is True
+    assert not (startup / "T-Play.exe").exists()
+    assert (tmp_path / "appdata" / "T-Play" / "removed-startup" / "T-Play.exe").exists()
+    assert enabled and window.settings["start_at_login"]                   # T-Play's own login entry is on
+
+
+def test_keep_awake_off_from_talio_releases_at_once(window):
+    window.settings["keep_awake"] = True
+    window.awake.on = True
+    released = []
+    window.awake.set = lambda wanted: released.append(wanted)
+    window.settings["keep_awake"] = False                    # as Talio's settings do
+    window.settings_changed(talio=False)
+    assert released == [False]
+
+
+def test_download_failures_keep_a_reason(window, tmp_path):
+    from tplay.cache import Cache, Downloader
+    done = []
+    downloader = Downloader(Cache(str(tmp_path / "c"), 1 << 30), None, lambda url, ok: done.append((url, ok)))
+    downloader.request("http://127.0.0.1:9/never.mp3")
+    end = time.time() + 10
+    while not done and time.time() < end:
+        time.sleep(0.05)
+    assert done and done[0][1] is False and downloader.last_error
+
+
+def test_startup_copy_question_only_once_per_login_and_failed_move_is_explained(window, tmp_path, monkeypatch):
+    from tplay import autostart, zones
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / "T-Play.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
+    monkeypatch.setattr(zones, "base_dir", lambda: str(tmp_path / "base"))
+    monkeypatch.setattr(autostart, "enable", lambda *a, **k: None)
+    asked, warned = [], []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(1) or QtWidgets.QMessageBox.Yes))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[2])))
+    def refuse(path, folder):
+        raise PermissionError("Access is denied")
+    monkeypatch.setattr(autostart, "set_aside", refuse)
+    window.offer_startup_copy_cleanup()
+    assert (tmp_path / "base" / "startup-copy-declined").exists()        # and not asked again at the next login
+    os.remove(tmp_path / "base" / "startup-copy-declined")               # (as if it were another zone window)
+    window.offer_startup_copy_cleanup()
+    assert len(asked) == 1                                               # asked once, not again for another window
+    assert warned and "administrator" in warned[0] and "Access is denied" in warned[0]
