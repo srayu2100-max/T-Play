@@ -351,11 +351,11 @@ def test_wrong_join_code_is_reported_and_not_resent(qapp, tmp_path):
         assert "join code" in win.talio.describe().lower() and "Refused" not in win.talio.describe()
         assert fake.received[0]["device"]["join_code"] == "ABCD-EFGH"
         win.talio.sync_now()
-        assert wait(lambda: len(fake.received) == 2)
+        assert wait(lambda: len(fake.received) == 2 and not win.talio.busy)    # the answer is handled, not only sent
         assert "join_code" not in fake.received[1]["device"]                  # not sent again
         win.settings["talio_join_code"] = "WXYZ-2345"                          # the user typed another one
         win.talio.sync_now()
-        assert wait(lambda: len(fake.received) == 3)
+        assert wait(lambda: len(fake.received) == 3 and not win.talio.busy)
         assert fake.received[2]["device"]["join_code"] == "WXYZ-2345"
     finally:
         stop(win, fake)

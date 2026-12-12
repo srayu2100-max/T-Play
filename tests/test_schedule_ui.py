@@ -1,6 +1,7 @@
 """The schedule in the window: music switches by itself, by-hand changes wait, closing time, the screens."""
 
 import datetime as dt
+import os
 import time
 
 import pytest
@@ -236,10 +237,10 @@ def test_quiet_close_then_open_restores_music(win):
     win.now = at("23:30")
     win.run_schedule()                                       # closed: quiet music at 20%
     assert win.player.played[-1].endswith("q1.mp3") and win.settings["volume"] == 20 and win.on_fallback
-    assert [t["source"].rsplit("/", 1)[-1] for t in win.settings["queue"]] == ["n1.mp3", "n2.mp3"]
+    assert [os.path.basename(t["source"]) for t in win.settings["queue"]] == ["n1.mp3", "n2.mp3"]
     win.now = at("07:30", day=1)                             # opening: nothing is scheduled at that time
     win.run_schedule()
-    assert [t.source.rsplit("/", 1)[-1] for t in win.queue] == ["n1.mp3", "n2.mp3"]
+    assert [os.path.basename(t.source) for t in win.queue] == ["n1.mp3", "n2.mp3"]
     assert win.settings["volume"] == 70 and not win.on_fallback
     assert win.player.played[-1].endswith("n1.mp3")
     assert win.fallback_of is None
