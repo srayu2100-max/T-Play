@@ -656,6 +656,8 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
     (startup / "T-Play.exe").write_bytes(b"MZ")
     monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from tplay import zones
+    monkeypatch.setattr(zones, "base_dir", lambda: str(tmp_path / "base"))
     enabled = []
     monkeypatch.setattr(autostart, "enable", lambda *a, **k: enabled.append(k.get("zone", "")))
     asked = []
@@ -663,6 +665,11 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
                         staticmethod(lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No))
     assert window.offer_startup_copy_cleanup() is False                    # "No": nothing is touched
     assert (startup / "T-Play.exe").exists() and not enabled and "Failed to load Python DLL" in asked[0]
+    assert window.settings["startup_copy_declined"] is True                # No: not asked again
+    assert window.offer_startup_copy_cleanup() is False
+    assert len(asked) == 1
+    window.settings["startup_copy_declined"] = False
+    os.remove(tmp_path / "base" / "startup-copy-asked")                     # (a later login)
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
     assert window.offer_startup_copy_cleanup() is True
     assert not (startup / "T-Play.exe").exists()
@@ -689,3 +696,26 @@ def test_download_failures_keep_a_reason(window, tmp_path):
     while not done and time.time() < end:
         time.sleep(0.05)
     assert done and done[0][1] is False and downloader.last_error
+
+
+def test_startup_copy_question_only_once_per_login_and_failed_move_is_explained(window, tmp_path, monkeypatch):
+    from tplay import autostart, zones
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / "T-Play.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
+    monkeypatch.setattr(zones, "base_dir", lambda: str(tmp_path / "base"))
+    monkeypatch.setattr(autostart, "enable", lambda *a, **k: None)
+    asked, warned = [], []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(1) or QtWidgets.QMessageBox.Yes))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[2])))
+    def refuse(path, folder):
+        raise PermissionError("Access is denied")
+    monkeypatch.setattr(autostart, "set_aside", refuse)
+    window.offer_startup_copy_cleanup()
+    assert window.settings["startup_copy_declined"] is True              # and not asked again at the next login
+    window.settings["startup_copy_declined"] = False                     # (as if a second zone window had its own settings)
+    window.offer_startup_copy_cleanup()
+    assert len(asked) == 1                                               # asked once, not again for another window
+    assert warned and "administrator" in warned[0] and "Access is denied" in warned[0]

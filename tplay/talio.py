@@ -196,6 +196,7 @@ class Connection(QtCore.QObject):
         self.error_kind = ""        # "join_code": the code was wrong; "refused": Talio does not accept this device key
         self.rejected_code = ""     # a join code Talio said is wrong: not sent again until it is changed
         self.sent = {}              # settings / queue / log -> (digest, time) of what Talio has been sent
+        self.failed_config = None   # (config version, time) of a config that could not be applied
         self.want = set()           # parts Talio asked for in its last answer
 
     def ensure_token(self):
@@ -300,6 +301,7 @@ class Connection(QtCore.QObject):
         self.ever_synced = True
         self.pending = bool(answer.get("pending"))
         if self.pending:
+            self.sent.clear()       # Talio ignores the status of a waiting device: send it all once approved
             return                  # known to Talio, not approved yet: nothing to apply
         self.note_place(answer.get("place"), bool(answer.get("joined")))
         del self.results[:answer.get("_sent_results", 0)]          # Talio has them now
@@ -308,12 +310,17 @@ class Connection(QtCore.QObject):
         if isinstance(wanted, list):
             self.want = {w for w in wanted if w in BIG_KEYS}
         config = answer.get("config")
+        version = str(answer.get("config_version", ""))
+        if isinstance(config, dict) and self.failed_config and self.failed_config[0] == version \
+                and time.time() - self.failed_config[1] < 3600:
+            config = None           # this version failed to apply a moment ago: not again every 30 seconds
         if isinstance(config, dict):
             try:
                 self.window.apply_talio_config(config, str(answer.get("config_version", "")))
             except Exception as error:         # the commands in the same answer still run
                 from . import applog
                 applog.write("Talio settings could not be applied: %s: %s" % (type(error).__name__, error))
+                self.failed_config = (version, time.time())
                 text = "%s: %s" % (type(error).__name__, error)
                 self.results.append({"id": "config", "ok": False, "error": text, "config_error": text})
         for command in answer.get("commands") or []:
@@ -322,6 +329,10 @@ class Connection(QtCore.QObject):
         poll = answer.get("poll_seconds")
         if isinstance(poll, int) and 10 <= poll <= 3600 and self.timer.interval() != poll * 1000:
             self.timer.start(poll * 1000)
+
+    def reset_errors(self):
+        """The device key, address or join code was changed: forget the refusal, so the next sync is at once."""
+        self.error_kind, self.last_error, self.rejected_code = "", "", ""
 
     def join_again(self):
         """After "refused": a new device key (and the typed join code, if there is one), as a new T-Play joining."""

@@ -68,6 +68,8 @@ DEFAULTS = {
     "stream_delay_on": False,     # delay mode: play live streams a few minutes behind, from the recording
     "stream_delay_minutes": 3,    # how far behind (2-120): drops shorter than this are never heard
     "volume_bands": [],           # [{"from": "18:00", "to": "23:00", "min": 30, "max": 80}]: limits by time of day
+    "volume_before_closed": -1,   # the volume from before quiet closing music (-1: none); kept so a restart cannot lose it
+    "startup_copy_declined": False,   # the user said No to removing a T-Play.exe copy from the Startup folder
     "keep_awake": True,           # the computer does not go to sleep while the music plays (the screen may turn off)
     "stream_buffer_s": 30,        # live streams play this many seconds behind, from memory: shorter drops are never
                                   # heard (0 = off; nothing is saved on disk, so no licence question; 8 Dec 2026)
@@ -100,7 +102,7 @@ PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "an
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
-                "talio_join_code")
+                "talio_join_code", "volume_before_closed", "startup_copy_declined")
 
 
 def accepts(key, value):

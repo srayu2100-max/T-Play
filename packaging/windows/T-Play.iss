@@ -44,14 +44,6 @@ Source: "..\..\dist\T-Play\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 Name: "{autoprograms}\T-Play"; Filename: "{app}\T-Play.exe"
 Name: "{autodesktop}\T-Play"; Filename: "{app}\T-Play.exe"; Tasks: desktopicon
 
-[InstallDelete]
-; T-Play.exe copied on its own into the Startup folder cannot start (it needs the _internal folder beside it:
-; "Failed to load Python DLL ...\_internal\python312.dll" at every login). Remove such copies; the proper way
-; is T-Play's own Settings > "Open T-Play when I log in" (or a shortcut in the Startup folder). Shortcuts (.lnk)
-; are not touched. {commonstartup} needs an all-users install; for a per-user install it is skipped silently.
-Type: files; Name: "{userstartup}\T-Play*.exe"
-Type: files; Name: "{commonstartup}\T-Play*.exe"
-
 [Registry]
 ; Not written by the installer. Uninstalling removes T-Play's "open when I log in" entry if the app set one.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "T-Play"; ValueType: none; Flags: uninsdeletevalue dontcreatekey
@@ -97,7 +89,8 @@ begin
 end;
 
 // Uninstalling: the "open when I log in" entries of the zones ("T-Play (Lobby)", ...) go too; they would point at a
-// program that is no longer there and fail at every login. ("T-Play" itself is removed by [Registry] above.)
+// program that is no longer there and fail at every login. (An all-users uninstall run as an administrator
+// clears that administrator's HKCU, not another user's: those entries stay.) ("T-Play" itself is removed by [Registry] above.)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Names: TArrayOfString;
@@ -116,6 +109,29 @@ end;
 function ShouldRelaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+// T-Play*.exe copied on its own into a Startup folder cannot start (it needs the _internal folder beside it:
+// "Failed to load Python DLL ...\_internal\python312.dll" at every login). Removed here, but only where there is no
+// _internal folder beside the exe (a whole working copy is left alone). Shortcuts (.lnk) are not touched.
+// {autostartup} is the all-users Startup folder for an all-users install and the user's own for a per-user install.
+procedure RemoveBrokenStartupCopies(Folder: String);
+var
+  Find: TFindRec;
+begin
+  if DirExists(Folder + '\_internal') then
+    exit;
+  if FindFirst(Folder + '\T-Play*.exe', Find) then
+  begin
+    try
+      repeat
+        if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+          DeleteFile(Folder + '\' + Find.Name);
+      until not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+  end;
 end;
 
 // A copy of one settings.json in its backups folder, named as T-Play names its own backups.
@@ -137,6 +153,8 @@ var
 begin
   if CurStep <> ssInstall then
     exit;
+  RemoveBrokenStartupCopies(ExpandConstant('{userstartup}'));
+  RemoveBrokenStartupCopies(ExpandConstant('{autostartup}'));
   Base := ExpandConstant('{userappdata}\T-Play');
   BackUpSettings(Base);
   if FindFirst(Base + '\zones\*', Find) then

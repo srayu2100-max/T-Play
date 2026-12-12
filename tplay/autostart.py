@@ -139,6 +139,8 @@ def reconcile(platform=None, home=None, cmd=None, zone=""):
     else removed it. Returns True when the entry was written again."""
     platform = platform or sys.platform
     cmd = cmd or command(zone)
+    if unsuitable_location(cmd[0], platform):
+        return False             # run from the disk image: never replace a good entry with that path
     if current_command(platform, home, zone) == " ".join(_quote(a) for a in cmd):
         return False
     enable(platform, home, cmd, zone)

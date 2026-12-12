@@ -463,3 +463,38 @@ def test_computer_key_stable(tmp_path, monkeypatch):
     monkeypatch.setattr(uuid, "getnode", lambda: 2)
     monkeypatch.setattr("platform.node", lambda: "another-name")
     assert sb.computer_key(str(tmp_path)) == first
+
+
+def test_key_change_clears_old_pieces_once(tmp_path, monkeypatch):
+    url = "https://radio.example/stream"
+    now = int(time.time())
+    base = str(tmp_path)
+    sb.ensure_key_id(base)                                                  # the key in use first
+    make_foreign_pieces(base, url, [now - 60 * m for m in range(10, 5, -1)], monkeypatch)     # old key (A)
+    sb.ensure_key_id(base)                                                  # nothing to clear: same key
+    sb.usable_pieces(base, url)
+    assert sb.ensure_key_id(base) is False
+    make_pieces(base, url, [now - 60 * m for m in range(5, 0, -1)])         # this key (B)
+    with monkeypatch.context() as m:
+        m.setattr(sb, "_machine_id", lambda: b"after the rename")
+        sb.ensure_key_id(base)                                              # B -> C: the key changed
+        assert sb.pieces(base, url) == []                                  # every piece was made with A or B
+        make_pieces(base, url, [now - 60, now])
+        assert sb.ensure_key_id(base) is False                              # once only
+        assert len(sb.pieces(base, url)) == 2
+
+
+def test_delay_minutes_ignore_unreadable(qapp, tmp_path, monkeypatch):
+    win = make_window(tmp_path, "Bar")
+    try:
+        url = "https://radio.example/stream"
+        win.settings["stream_delay_minutes"] = 20
+        now = int(time.time())
+        make_foreign_pieces(win.backup_folder(), url, [now - 60 * m for m in range(20, 5, -1)], monkeypatch)
+        make_pieces(win.backup_folder(), url, [now - 60 * m for m in range(5, 0, -1)])
+        assert win.delay_minutes_now(url) <= 4
+        assert len(sb.pieces(win.backup_folder(), url)) == 5               # the old ones were deleted
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()

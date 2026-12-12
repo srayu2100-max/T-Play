@@ -257,3 +257,14 @@ def test_no_login_entry_from_the_mounted_disk_image(monkeypatch):
     monkeypatch.setattr(sys, "executable", "/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play")
     with pytest.raises(ValueError):
         autostart.enable("darwin", "/nonexistent-home")
+
+
+def test_reconcile_never_writes_a_disk_image_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    home = str(tmp_path)
+    good = ["/Applications/T-Play.app/Contents/MacOS/T-Play", "--autoplay"]
+    autostart.enable("darwin", home, good)
+    before = autostart.current_command("darwin", home)
+    dmg = ["/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play", "--autoplay"]
+    assert autostart.reconcile("darwin", home, dmg) is False
+    assert autostart.current_command("darwin", home) == before

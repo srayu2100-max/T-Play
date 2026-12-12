@@ -492,3 +492,72 @@ def test_secure_only_exact_localhost():
     assert talio.secure("http://localhost.example.com/x") == "https://localhost.example.com/x"
     assert talio.secure("http://127.0.0.1.nip.io/x") == "https://127.0.0.1.nip.io/x"
     assert talio.secure("example.com/x") == "https://example.com/x"
+
+
+def test_parts_are_sent_after_approval(qapp, tmp_path):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        fake.answers += [{"pending": True}, {"pending": True}, {"commands": []}]
+        for count in (1, 2, 3):
+            win.talio.sync_now()
+            assert wait(lambda: len(fake.received) == count and not win.talio.busy)
+        approved = fake.received[2]["status"]
+        assert "settings" in approved and "queue" in approved and "log" in approved
+    finally:
+        stop(win, fake)
+
+
+def test_editing_the_key_after_refused_retries_at_once(qapp, tmp_path):
+    from tplay.ui import SettingsDialog
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        win.talio.sync_now()
+        assert wait(lambda: win.talio.error_kind == "refused")
+        dialog = SettingsDialog(win.settings, win)
+        dialog.talio_token.setText("DEV-1")
+        dialog.accept()
+        assert win.talio.error_kind == "" and win.talio.last_error == ""
+        win.settings_changed()
+        assert win.talio.timer.interval() == talio.POLL_SECONDS * 1000
+        assert wait(lambda: win.talio.last_ok is not None)                # tried again at once
+    finally:
+        stop(win, fake)
+
+
+def test_join_again_uses_the_typed_code(qapp, tmp_path):
+    from tplay.ui import SettingsDialog
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        win.settings.update({"talio_on": True, "talio_token": "WRONG", "talio_url": fake.url})
+        dialog = SettingsDialog(win.settings, win)
+        dialog.talio_code.setText("abcd2345")
+        dialog.talio_join_again_clicked()
+        assert win.settings["talio_join_code"] == "ABCD-2345"
+        assert win.settings["talio_token"].startswith("tp_")
+        dialog.talio_refresh.stop()
+    finally:
+        stop(win, fake)
+
+
+def test_a_failing_config_version_is_not_applied_every_sync(qapp, tmp_path, monkeypatch):
+    fake = FakeTalio()
+    win = make_window(tmp_path, "Lobby")
+    try:
+        calls = []
+        def broken(*a, **k):
+            calls.append(1)
+            raise RuntimeError("bad")
+        monkeypatch.setattr(win, "apply_talio_config", broken)
+        fake.answer = {"config_version": "v1", "config": {"max_volume": 70}}
+        win.settings.update({"talio_on": True, "talio_token": "DEV-1", "talio_url": fake.url})
+        for count in (1, 2):
+            win.talio.sync_now()
+            assert wait(lambda: len(fake.received) == count and not win.talio.busy)
+        assert len(calls) == 1
+    finally:
+        stop(win, fake)

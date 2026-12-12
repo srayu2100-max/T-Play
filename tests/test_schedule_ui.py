@@ -1,6 +1,7 @@
 """The schedule in the window: music switches by itself, by-hand changes wait, closing time, the screens."""
 
 import datetime as dt
+import time
 
 import pytest
 
@@ -258,6 +259,62 @@ def test_fallback_does_not_overwrite_saved_queue(win, tmp_path, monkeypatch):
     assert [t["source"] for t in win.settings["queue"]] == links          # the venue's queue is still the saved one
     assert Settings(win.settings.directory)["queue"][0]["source"] == links[0]
     win.fallback_retry_at = 0                                # five minutes later
+    win.queue_reachable = lambda tracks: True                # the links answer again
+    win.tick()
+    end = time.time() + 5
+    while win.fallback_probe is not True and time.time() < end:
+        time.sleep(0.02)
     win.tick()
     assert not win.on_fallback and [t.source for t in win.queue] == links
     assert win.active
+
+
+def test_fallback_retry_does_not_interrupt_while_links_still_fail(win):
+    from tplay.playlist import Track
+    win.queue = [Track("http://127.0.0.1:9/a", "Link"), Track("http://127.0.0.1:9/b", "Link")]
+    win.active = True
+    for _ in range(2):
+        win.handle_error()
+    assert win.on_fallback
+    played = len(win.player.played)
+    win.queue_reachable = lambda tracks: False               # still no internet
+    win.fallback_retry_at = 0
+    win.tick()
+    end = time.time() + 5
+    while win.fallback_probe is not False and time.time() < end:
+        time.sleep(0.02)
+    win.tick()
+    assert win.on_fallback and len(win.player.played) == played      # the fallback music was not touched
+    assert win.fallback_retry_at > time.time() + 100 and win.fallback_probe is None
+
+
+def test_restart_while_closed_quiet_restores_volume(win, tmp_path):
+    win.settings["schedule"] = [dict(win.settings["schedule"][2], start="18:00", end="21:00", volume=70)]
+    win.settings["use_hours"] = True
+    win.settings["hours"] = {str(d): ["07:00", "23:00"] for d in range(7)}
+    win.settings["closed_mode"] = "quiet"
+    win.now = at("18:30")
+    win.run_schedule()
+    win.now = at("23:30")
+    win.run_schedule()
+    assert win.settings["volume"] == 20
+    win.save_queue()
+    # the computer restarts during the night
+    from tplay.settings import Settings
+    from tplay.ui import MainWindow
+    again = MainWindow(Settings(win.settings.directory), FakePlayer())
+    for timer in (again.timer, again.update_timer, again.first_update_check, again.info_timer,
+                  again.schedule_timer, again.first_schedule_run):
+        timer.stop()
+    try:
+        again.clock = lambda: again.now
+        again.now = at("02:00", day=1)
+        again.run_schedule()
+        assert again.on_fallback
+        again.now = at("07:30", day=1)
+        again.run_schedule()
+        assert again.settings["volume"] == 70 and not again.on_fallback
+        assert again.settings["volume_before_closed"] == -1
+    finally:
+        again.quitting = True
+        again.close()

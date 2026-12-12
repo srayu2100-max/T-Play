@@ -162,15 +162,49 @@ def readable(key, path):
     return unseal(key, data) is not None
 
 
+def ensure_key_id(base):
+    """When this computer's key is not the one the recordings were made with (the first start after an update that
+    changed the key, or another machine id), delete the pieces that cannot be read, once: they can never play, and
+    each would cost the delay server time. The key's fingerprint is kept in key.id."""
+    key = computer_key(base)
+    ident = hashlib.blake2b(key, digest_size=8, person=b"tpb-id").hexdigest()
+    path = os.path.join(base, "key.id")
+    try:
+        with open(path, encoding="ascii") as f:
+            if f.read().strip() == ident:
+                return False
+    except OSError:
+        pass
+    try:
+        folders = [os.path.join(base, n) for n in os.listdir(base)]
+    except OSError:
+        folders = []
+    for folder in folders:
+        if os.path.isdir(folder):
+            for name in os.listdir(folder):
+                if name.endswith(SUFFIX) and not readable(key, os.path.join(folder, name)):
+                    try:
+                        os.remove(os.path.join(folder, name))
+                    except OSError:
+                        pass
+    try:
+        with open(path, "w", encoding="ascii") as f:
+            f.write(ident)
+    except OSError:
+        pass
+    return True
+
+
 def usable_pieces(base, url):
     """pieces(), but only when the newest one can be read with this computer's key. When it cannot (the recordings
     were made with another key), the unreadable pieces are deleted: they can never play, and delay mode and the
     offline backup must not be promised on them."""
+    ensure_key_id(base)
     found = pieces(base, url)
     if not found:
         return []
     key = computer_key(base)
-    if readable(key, found[-1][1]):
+    if readable(key, found[-1][1]) and (len(found) < 2 or readable(key, found[0][1])):
         return found
     good = []
     for start, path in found:
@@ -284,6 +318,7 @@ class Recorder(QtCore.QObject):
 
     def _run(self, url, stop, link=None):
         key = computer_key(self.base)
+        ensure_key_id(self.base)
         folder = stream_folder(self.base, url)
         os.makedirs(folder, exist_ok=True)
         wait = 5
@@ -468,6 +503,8 @@ class DelayServer:
             return
         folder, delay = os.path.join(self.base, parts[1]), max(1, int(parts[2]) if parts[2].isdigit() else 3)
         key = computer_key(self.base)
+        ensure_key_id(self.base)
+        bad = set()                              # pieces that could not be read: left out of the listing
 
         def listing():
             try:
@@ -477,7 +514,8 @@ class DelayServer:
             out = []
             for name in names:
                 try:
-                    out.append((int(name[:-len(SUFFIX)]), os.path.join(folder, name)))
+                    if name not in bad:
+                        out.append((int(name[:-len(SUFFIX)]), os.path.join(folder, name)))
                 except ValueError:
                     pass
             return out
@@ -522,6 +560,7 @@ class DelayServer:
             if not piece:
                 # Never go round the pieces without a pause, and give up when a whole round could not be read.
                 unreadable += 1
+                bad.add(os.path.basename(path))
                 if unreadable > len(found):
                     return
                 time.sleep(0.2)
