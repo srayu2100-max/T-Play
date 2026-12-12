@@ -71,3 +71,20 @@ def test_other_zones_close_for_an_update_and_start_again(tmp_path):
     assert not os.path.exists(os.path.join(base, zones.RESTART_FILE))
     assert not os.path.exists(os.path.join(base, zones.UPDATE_LOCK))
     assert zones.resume_after_update(base, lambda *a: launched.append(a)) == ([], True)   # nothing pending
+
+
+def test_instance_name_ignores_case_on_windows(tmp_path, monkeypatch):
+    import ntpath
+    a, b = str(tmp_path / "Zones" / "Lobby"), str(tmp_path / "Zones" / "lobby")
+    assert zones.instance_name(a) != zones.instance_name(b)          # a case-sensitive disk: two folders
+    monkeypatch.setattr(os.path, "normcase", lambda p: p.lower())     # Windows: one folder
+    assert zones.instance_name(a) == zones.instance_name(b)
+    assert ntpath.normcase("C:\\A\\Lobby") == "c:\\a\\lobby"
+
+
+def test_a_zone_name_that_differs_only_in_case_is_the_same_zone(tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "zones", "Lobby"))
+    open(os.path.join(base, "zones", "Lobby", "settings.json"), "w").write("{}")
+    assert zones.existing_zone("lobby", base) == "Lobby" and zones.existing_zone("LOBBY ", base) == "Lobby"
+    assert zones.existing_zone("Spa", base) == ""

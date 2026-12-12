@@ -1,6 +1,7 @@
 """Window logic, run without a screen and with a stand-in player."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -667,3 +668,24 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
     assert not (startup / "T-Play.exe").exists()
     assert (tmp_path / "appdata" / "T-Play" / "removed-startup" / "T-Play.exe").exists()
     assert enabled and window.settings["start_at_login"]                   # T-Play's own login entry is on
+
+
+def test_keep_awake_off_from_talio_releases_at_once(window):
+    window.settings["keep_awake"] = True
+    window.awake.on = True
+    released = []
+    window.awake.set = lambda wanted: released.append(wanted)
+    window.settings["keep_awake"] = False                    # as Talio's settings do
+    window.settings_changed(talio=False)
+    assert released == [False]
+
+
+def test_download_failures_keep_a_reason(window, tmp_path):
+    from tplay.cache import Cache, Downloader
+    done = []
+    downloader = Downloader(Cache(str(tmp_path / "c"), 1 << 30), None, lambda url, ok: done.append((url, ok)))
+    downloader.request("http://127.0.0.1:9/never.mp3")
+    end = time.time() + 10
+    while not done and time.time() < end:
+        time.sleep(0.05)
+    assert done and done[0][1] is False and downloader.last_error

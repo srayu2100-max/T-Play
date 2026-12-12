@@ -159,8 +159,8 @@ class Settings:
             from . import backup
             candidates += [(path, "the backup of %s" % when.strftime("%d %b %Y %H:%M")) for path, when, _r in
                            backup.listing(self.directory)]
-        except Exception:
-            pass
+        except Exception as error:
+            applog.write("the settings backups could not be listed: %s" % error, self.directory)
         problems = []
         for path, name in candidates:
             try:

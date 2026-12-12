@@ -237,3 +237,10 @@ as an end). `"07:75"` and `"7:5"` are refused. A one-off event may send `"days":
 ### Volume bands with the same `from` and `to`
 
 A band with `from` equal to `to` (for example `"00:00"` to `"00:00"`) applies **all day**, as in the schedule.
+
+### Why something did not work (`error` fields)
+
+The `status` now says why a part failed, so a venue can be diagnosed from Talio: `status.smooth.error` and
+`status.backup.error` (why the live stream could not be read or recorded; empty when fine), `status.awake`
+(`{"on", "error"}`: keeping the computer awake) and `status.download_error` (the last failed download). The same
+reasons are written once each to `t-play.log`.

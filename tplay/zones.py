@@ -47,9 +47,17 @@ def list_zones(base=None):
     return [n for n in names if os.path.isfile(os.path.join(folder, n, "settings.json"))]
 
 
+def existing_zone(name, base=None):
+    """The zone already set up on this computer whose name is `name` apart from the letter case, or "". "Lobby" and
+    "lobby" are one folder on Windows (and on a Mac's usual disk), so they must not become two zones."""
+    wanted = safe_name(name).lower()
+    return next((z for z in list_zones(base) if z.lower() == wanted), "")
+
+
 def instance_name(folder):
     """One local-socket name per user and settings folder."""
-    key = "%s|%s" % (getpass.getuser(), os.path.abspath(folder))
+    # normcase: on Windows "Lobby" and "lobby" are the same folder, so they must be the same instance.
+    key = "%s|%s" % (getpass.getuser(), os.path.normcase(os.path.abspath(folder)))
     return "t-play-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 

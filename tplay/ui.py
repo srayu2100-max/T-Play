@@ -1899,6 +1899,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.player.set_gain(self.gain_for(self.played_source))
             self.restart_control()
             self.restart_noise()
+            if not self.settings["keep_awake"]:
+                self.awake.set(False)           # from Talio too: sleep is allowed at once, not after 2 minutes
             self.update_recording()
             if not self.settings["stream_backup_on"]:
                 self.stop_backup()
@@ -2301,13 +2303,17 @@ class MainWindow(QtWidgets.QMainWindow):
         status["backup"] = {"on": bool(s["stream_backup_on"]), "state": self.recorder.state, "playing": self.on_backup,
                             "saved_minutes": streambackup.saved_seconds(self.backup_folder(), live_url) // 60 if live_url else 0,
                             "kbps": info["kbps"], "drops_hour": info["drops_hour"], "drops_today": info["drops_today"],
-                            "low_data": bool(live_url and info["link"] and info["link"] != live_url)}
+                            "low_data": bool(live_url and info["link"] and info["link"] != live_url),
+                            "error": info["error"]}
         status["recording_line"] = self.recording_line()
         smooth_info = self.smooth_server.info(self.smooth_link) if self.smooth_server and self.smooth_link else None
         status["smooth"] = {"on": bool(s["stream_buffer_s"]), "seconds": s["stream_buffer_s"],
                             "playing": bool(smooth_info) and not self.on_delay and not self.on_backup,
                             "state": (smooth_info or {}).get("state", ""), "depth": (smooth_info or {}).get("depth", 0),
-                            "drops_hour": (smooth_info or {}).get("drops_hour", 0)}
+                            "drops_hour": (smooth_info or {}).get("drops_hour", 0),
+                            "error": (smooth_info or {}).get("error", "")}
+        status["awake"] = {"on": bool(self.awake.on), "error": self.awake.last_error}
+        status["download_error"] = self.downloader.last_error
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -3385,6 +3391,12 @@ class SettingsDialog(QtWidgets.QDialog):
         name, ok = QtWidgets.QInputDialog.getItem(self, "Add zone", "Zone name (choose one or type your own):",
                                                   ideas or [""], 0, True)
         name = zones.safe_name(name)
+        same = zones.existing_zone(name) if ok and name else ""
+        if same and same != name:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "There is already a zone called “%s”. Zone names are the same when only the letters "
+                                "differ in upper or lower case, so that zone opens instead." % same)
+            name = same
         if ok and name:
             zones.launch(name)
             QtWidgets.QMessageBox.information(

@@ -27,3 +27,26 @@ def test_a_failure_never_stops_the_music():
     keep = KeepAwake("darwin", runner=broken)
     keep.set(True)                                  # does not raise
     assert keep.on is False
+
+
+def test_linux_inhibitor_tied_to_our_pid(monkeypatch):
+    import os
+    started = []
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
+    keep = KeepAwake("linux", runner=lambda c, **kw: started.append(FakeProcess(c)) or started[-1])
+    keep.set(True)
+    command = started[0].command
+    assert command[0] == "systemd-inhibit" and "--pid=%d" % os.getpid() in command and "infinity" not in command
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/systemd-inhibit" if name == "systemd-inhibit" else None)
+    other = KeepAwake("linux", runner=lambda c, **kw: started.append(FakeProcess(c)) or started[-1])
+    other.set(True)
+    assert started[1].command[-3:-1] == ["sh", "-c"] and str(os.getpid()) in started[1].command[-1]
+
+
+def test_awake_keeps_the_reason(monkeypatch):
+    def broken(*_a, **_kw):
+        raise OSError("no such program")
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
+    keep = KeepAwake("linux", runner=broken)
+    keep.set(True)
+    assert "no such program" in keep.last_error
