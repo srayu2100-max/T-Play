@@ -41,7 +41,18 @@ SUFFIX = ".tpb"
 
 # ---- the lock ----------------------------------------------------------------------------------------------------
 
+_machine_id_cache = None
+
+
 def _machine_id():
+    """The machine id, read once (it runs ioreg on a Mac, and the key is made often)."""
+    global _machine_id_cache
+    if _machine_id_cache is None:
+        _machine_id_cache = _read_machine_id()
+    return _machine_id_cache
+
+
+def _read_machine_id():
     """Something that differs between computers and stays the same on this one.
 
     Only the operating system's own machine id is used. The computer's name and the first network adapter's address

@@ -318,3 +318,36 @@ def test_restart_while_closed_quiet_restores_volume(win, tmp_path):
     finally:
         again.quitting = True
         again.close()
+
+
+def test_queue_probe_uses_the_secure_context_and_really_connects(win, monkeypatch):
+    import http.server
+    import threading
+    import urllib.request
+    from tplay import net
+    from tplay.playlist import Track
+    seen = []
+    real = urllib.request.urlopen
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("context"))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(urllib.request, "urlopen", spy)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    up = Track("http://127.0.0.1:%d/a" % httpd.server_address[1], "Up")
+    assert win.queue_reachable([up]) is True                      # a real request to a local server
+    assert seen and seen[0] is net.ssl_context()                  # with T-Play's own certificate list
+    httpd.shutdown()
+    httpd.server_close()
+    assert win.queue_reachable([up]) is False                     # nothing listens any more

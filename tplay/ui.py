@@ -1166,7 +1166,8 @@ class MainWindow(QtWidgets.QMainWindow):
         beside it). Offer to move it away and turn on T-Play's own "Open T-Play when I log in"."""
         from . import applog
         found = [path for folder in autostart.startup_folders() for path in autostart.broken_startup_copies(folder)]
-        if not found or self.settings["startup_copy_declined"]:
+        declined = os.path.join(zones.base_dir(), "startup-copy-declined")      # one answer for every zone
+        if not found or os.path.exists(declined):
             return False
         # Once per login for all the zone windows of this computer: the first one asks, the others find the mark.
         mark = os.path.join(zones.base_dir(), "startup-copy-asked")
@@ -1187,8 +1188,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "own \"Open T-Play when I log in\" instead? (The copy is kept in %s.)"
             % ("\n".join(found), self.removed_startup_folder()))
         if answer != QtWidgets.QMessageBox.Yes:
-            self.settings["startup_copy_declined"] = True           # not asked again
-            self.settings.save()
+            self.decline_startup_copy()                              # not asked again
             return False
         failed = []
         for path in found:
@@ -1198,8 +1198,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 applog.write("Startup folder copy %s could not be moved: %s" % (path, error))
                 failed.append((path, error))
         if failed:
-            self.settings["startup_copy_declined"] = True           # said once, plainly; not asked again
-            self.settings.save()
+            self.decline_startup_copy()                              # said once, plainly; not asked again
             QtWidgets.QMessageBox.warning(
                 self, APP_NAME, "T-Play could not move these files (Windows says: %s):\n\n%s\n\nThey are in a folder "
                 "that needs an administrator. Ask an administrator to delete them, or delete them yourself from "
@@ -1208,6 +1207,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.settings["start_at_login"]:
             self.set_startup(True)
         return True
+
+    def decline_startup_copy(self):
+        try:
+            os.makedirs(zones.base_dir(), exist_ok=True)
+            open(os.path.join(zones.base_dir(), "startup-copy-declined"), "w").close()
+        except OSError:
+            pass
 
     def removed_startup_folder(self):
         return os.path.join(os.environ.get("APPDATA") or os.path.dirname(self.settings.directory), "T-Play",
@@ -1859,7 +1865,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             try:
                 request = urllib.request.Request(track.source, headers={"User-Agent": "T-Play"})
-                with urllib.request.urlopen(request, timeout=5) as response:
+                from .net import ssl_context
+                with urllib.request.urlopen(request, timeout=5, context=ssl_context()) as response:
                     response.read(1)
                 return True
             except Exception:
