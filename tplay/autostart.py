@@ -42,8 +42,22 @@ def _quote(arg):
     return '"' + arg.replace('"', '\\"') + '"' if (" " in arg or '"' in arg) else arg
 
 
+def unsuitable_location(exe=None, platform=None):
+    """Why the app, run from where it is now, must not be set to open at login (text), or "". On macOS a T-Play opened
+    from the mounted disk image (/Volumes/...) or from a translocated copy disappears when the disk is ejected."""
+    exe = exe or sys.executable
+    if (platform or sys.platform) == "darwin" and (exe.startswith("/Volumes/") or "/AppTranslocation/" in exe):
+        return ("T-Play is running from the downloaded disk image. Drag T-Play to the Applications folder, open it "
+                "from there, and then turn this on.")
+    return ""
+
+
 def enable(platform=None, home=None, cmd=None, zone=""):
     platform = platform or sys.platform
+    if cmd is None:
+        problem = unsuitable_location(platform=platform)
+        if problem:
+            raise ValueError(problem)
     cmd = cmd or command(zone)
     if platform == "win32":
         import winreg
@@ -96,3 +110,78 @@ def is_enabled(platform=None, home=None, zone=""):
             return False
     path = mac_plist_path(home, zone) if platform == "darwin" else linux_desktop_path(home, zone)
     return os.path.isfile(path)
+
+
+def current_command(platform=None, home=None, zone=""):
+    """The command the login entry for this zone holds now (as one text, written as enable() writes it), or None
+    when there is no entry."""
+    platform = platform or sys.platform
+    try:
+        if platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                return str(winreg.QueryValueEx(key, entry_name(zone))[0])
+        if platform == "darwin":
+            with open(mac_plist_path(home, zone), "rb") as f:
+                return " ".join(_quote(a) for a in plistlib.load(f).get("ProgramArguments") or [])
+        with open(linux_desktop_path(home, zone), encoding="utf-8") as f:
+            for line in f.read().splitlines():
+                if line.startswith("Exec="):
+                    return line[len("Exec="):]
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        pass
+    return None
+
+
+def reconcile(platform=None, home=None, cmd=None, zone=""):
+    """For a zone set to open at login: make the login entry hold this T-Play's command. The entry goes stale when
+    T-Play is moved or installed properly after being run from Downloads or the portable folder, or when something
+    else removed it. Returns True when the entry was written again."""
+    platform = platform or sys.platform
+    cmd = cmd or command(zone)
+    if current_command(platform, home, zone) == " ".join(_quote(a) for a in cmd):
+        return False
+    enable(platform, home, cmd, zone)
+    return True
+
+
+# ---- Windows: T-Play.exe copied on its own into the Startup folder ------------------------------------------------
+# T-Play for Windows is a folder: T-Play.exe needs the _internal folder beside it. A bare copy of the exe in
+# "shell:startup" fails at every login ("Failed to load Python DLL ...\_internal\python312.dll").
+
+def startup_folders():
+    """The Windows Startup folders (this user's and everyone's); [] on other systems."""
+    if sys.platform != "win32":
+        return []
+    folders = []
+    for variable, sub in (("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup"),
+                          ("PROGRAMDATA", r"Microsoft\Windows\Start Menu\Programs\StartUp")):
+        if os.environ.get(variable):
+            folders.append(os.path.join(os.environ[variable], sub))
+    return folders
+
+
+def broken_startup_copies(folder):
+    """T-Play*.exe files in folder with no _internal folder beside them: copies that cannot start. A shortcut
+    (.lnk), other programs, and a whole T-Play folder (with its _internal) are not listed."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    if os.path.isdir(os.path.join(folder, "_internal")):
+        return []
+    return [os.path.join(folder, n) for n in names
+            if n.lower().endswith(".exe") and n.lower().startswith("t-play") and os.path.isfile(os.path.join(folder, n))]
+
+
+def set_aside(path, folder):
+    """Move path into folder (made if needed; a name already there gets a number). Returns the new path."""
+    import shutil
+    os.makedirs(folder, exist_ok=True)
+    base, ext = os.path.splitext(os.path.basename(path))
+    target, number = os.path.join(folder, base + ext), 1
+    while os.path.exists(target):
+        number += 1
+        target = os.path.join(folder, "%s (%d)%s" % (base, number, ext))
+    shutil.move(path, target)
+    return target

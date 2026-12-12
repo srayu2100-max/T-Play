@@ -42,7 +42,7 @@ Every change pushed to `main` is tested and built on Windows, macOS and Linux. T
 
 | System | Download | How to install |
 |---|---|---|
-| Windows 10 / 11 (64-bit) | `T-Play-Windows-Setup.exe` | Double-click it and follow the steps. T-Play is added to the Start menu (and the desktop if you tick that box), and can be removed in **Settings → Apps**. If SmartScreen warns, choose **More info → Run anyway**. No administrator needed. `T-Play-Windows-Portable.zip` is the same app without installing. |
+| Windows 10 / 11 (64-bit) | `T-Play-Windows-Setup.exe` | Double-click it and follow the steps. T-Play is added to the Start menu (and the desktop if you tick that box), and can be removed in **Settings → Apps**. If SmartScreen warns, choose **More info → Run anyway**. No administrator needed. `T-Play-Windows-Portable.zip` is the same app without installing: keep its whole folder together, and never copy `T-Play.exe` on its own (see Troubleshooting below). |
 | macOS 12 or newer, Apple Silicon (M1 or later) | `T-Play-macOS.dmg` | Double-click the DMG and drag **T-Play** onto **Applications**. The first time you open it, macOS blocks it because it is not signed by Apple: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to T-Play. |
 | Linux (64-bit), easiest | `T-Play-Linux-x86_64.AppImage` | Make it runnable (right-click → Properties → "Allow executing", or `chmod +x`), then double-click. Updates itself. |
 | Ubuntu / Debian | `T-Play-Linux-amd64.deb` | Double-click, or `sudo apt install ./T-Play-Linux-amd64.deb`. Adds T-Play to the menu. New versions ask for the computer's password to install. |
@@ -60,6 +60,19 @@ Options: `--autoplay` starts playing the saved queue at once; `--background` sta
 On Linux, the system needs PulseAudio or PipeWire for sound and the libva library (both standard on Ubuntu, Fedora, Mint and most desktops). If T-Play says its audio engine could not start, on Ubuntu or Debian run `sudo apt install libva2 libva-drm2 libpulse0`.
 
 Settings and the offline cache are kept in `%APPDATA%\T-Play` on Windows, `~/Library/Application Support/T-Play` on macOS, and `~/.config/t-play` on Linux.
+
+## Troubleshooting: "Failed to load Python DLL ...\Startup\_internal\python312.dll" (Windows)
+
+This error at login means `T-Play.exe` was **copied on its own** into the Windows Startup folder (`shell:startup`).
+On Windows T-Play is a folder: `T-Play.exe` needs the `_internal` folder next to it, so a lone copy cannot start.
+
+- **Never copy `T-Play.exe`.** To open T-Play when you log in, use **Settings → Open T-Play when I log in**, or put a
+  *shortcut* to T-Play in the Startup folder.
+- Delete the copy from the Startup folder (press Win+R, type `shell:startup`). The installer removes such copies for you,
+  and T-Play itself offers to move one away (and turn on its own login setting) the next time it starts.
+- If "Open at login" is on but T-Play does not start after you moved or reinstalled it, open T-Play once: it writes
+  its login entry again.
+- The portable zip has a `READ ME.txt` with the same warning.
 
 ## Code signing (optional)
 

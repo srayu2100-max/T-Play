@@ -646,3 +646,24 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
             break
         time.sleep(0.01)
     assert not w.update_progress.isVisibleTo(w.update_bar)        # downloaded: on to installing
+
+
+def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypatch):
+    from tplay import autostart
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / "T-Play.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    enabled = []
+    monkeypatch.setattr(autostart, "enable", lambda *a, **k: enabled.append(k.get("zone", "")))
+    asked = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No))
+    assert window.offer_startup_copy_cleanup() is False                    # "No": nothing is touched
+    assert (startup / "T-Play.exe").exists() and not enabled and "Failed to load Python DLL" in asked[0]
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
+    assert window.offer_startup_copy_cleanup() is True
+    assert not (startup / "T-Play.exe").exists()
+    assert (tmp_path / "appdata" / "T-Play" / "removed-startup" / "T-Play.exe").exists()
+    assert enabled and window.settings["start_at_login"]                   # T-Play's own login entry is on

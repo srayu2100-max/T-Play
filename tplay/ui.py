@@ -265,6 +265,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.first_schedule_run.setSingleShot(True)
         self.first_schedule_run.timeout.connect(self.run_schedule)
         self.first_schedule_run.start(500)
+        self.first_login_check = QtCore.QTimer(self)    # a few seconds after start: the login entry is looked at
+        self.first_login_check.setSingleShot(True)
+        self.first_login_check.timeout.connect(self.check_login_entry)
+        self.first_login_check.start(6000)
 
     # ---- layout -----------------------------------------------------------
 
@@ -1131,6 +1135,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self.save_queue()
         self.schedule_downloads()
         self.refresh()
+
+    def check_login_entry(self):
+        """Once after start: copies of T-Play.exe in the Windows Startup folder cannot start (see
+        autostart.broken_startup_copies); and the "open at login" entry must hold this T-Play's command."""
+        from . import applog
+        try:
+            if sys.platform == "win32":
+                self.offer_startup_copy_cleanup()
+            if self.settings["start_at_login"] and getattr(sys, "frozen", False) and not self.quitting:
+                if autostart.reconcile(zone=self.zone):
+                    applog.write("The open-at-login entry was missing or old: written again for %s"
+                                 % (self.zone or "the main window"))
+        except Exception as error:
+            applog.write("login entry check failed: %s" % error)
+
+    def offer_startup_copy_cleanup(self):
+        """T-Play.exe copied on its own into the Startup folder fails at every login (it needs the _internal folder
+        beside it). Offer to move it away and turn on T-Play's own "Open T-Play when I log in"."""
+        from . import applog
+        found = [path for folder in autostart.startup_folders() for path in autostart.broken_startup_copies(folder)]
+        if not found:
+            return False
+        answer = QtWidgets.QMessageBox.question(
+            self, APP_NAME,
+            "A copy of T-Play in your Windows Startup folder cannot start, because T-Play needs the other files it "
+            "was installed with (Windows says \"Failed to load Python DLL\"):\n\n%s\n\nMove it away and use T-Play's "
+            "own \"Open T-Play when I log in\" instead? (The copy is kept in %s.)"
+            % ("\n".join(found), self.removed_startup_folder()))
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        for path in found:
+            try:
+                applog.write("Startup folder copy moved to %s" % autostart.set_aside(path, self.removed_startup_folder()))
+            except OSError as error:
+                applog.write("Startup folder copy %s could not be moved: %s" % (path, error))
+        if not self.settings["start_at_login"]:
+            self.set_startup(True)
+        return True
+
+    def removed_startup_folder(self):
+        return os.path.join(os.environ.get("APPDATA") or os.path.dirname(self.settings.directory), "T-Play",
+                            "removed-startup")
 
     def set_startup(self, on):
         try:

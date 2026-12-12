@@ -2,6 +2,7 @@ import functools
 import http.server
 import os
 import plistlib
+import sys
 import threading
 
 import pytest
@@ -205,3 +206,51 @@ def test_udp_and_rtp_links_vlc_style():
     assert Track("udp://@:1234").title == "UDP stream · port 1234"
     assert Track("rtp://@239.2.2.2:5004").title == "RTP multicast 239.2.2.2:5004"
     assert load_source("udp://@:1234")[0].source == "udp://@:1234"
+
+
+def test_finds_broken_startup_copy(tmp_path):
+    folder = tmp_path / "Startup"
+    folder.mkdir()
+    (folder / "T-Play.exe").write_bytes(b"MZ")
+    (folder / "T-Play (Lobby).EXE").write_bytes(b"MZ")
+    (folder / "Shortcut.lnk").write_bytes(b"x")
+    (folder / "OtherApp.exe").write_bytes(b"MZ")
+    (folder / "T-Play.lnk").write_bytes(b"x")
+    found = autostart.broken_startup_copies(str(folder))
+    assert sorted(os.path.basename(p) for p in found) == ["T-Play (Lobby).EXE", "T-Play.exe"]
+    (folder / "_internal").mkdir()                              # the whole app folder is there: it can start
+    assert autostart.broken_startup_copies(str(folder)) == []
+    assert autostart.broken_startup_copies(str(tmp_path / "nothing")) == []
+
+
+def test_a_broken_startup_copy_is_set_aside(tmp_path):
+    (tmp_path / "T-Play.exe").write_bytes(b"one")
+    first = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
+    (tmp_path / "T-Play.exe").write_bytes(b"two")
+    second = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
+    assert open(first, "rb").read() == b"one" and open(second, "rb").read() == b"two" and first != second
+    assert not (tmp_path / "T-Play.exe").exists()
+
+
+def test_login_entry_is_rewritten_when_the_app_moved(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    home = str(tmp_path)
+    old = ["/home/u/Downloads/T-Play/T-Play", "--autoplay"]
+    new = ["/opt/T-Play/T-Play", "--zone", "Lobby name", "--autoplay"]
+    for platform in ("darwin", "linux"):
+        assert autostart.current_command(platform, home, "Lobby name") is None
+        assert autostart.reconcile(platform, home, new, "Lobby name") is True      # missing: made again
+        assert autostart.reconcile(platform, home, new, "Lobby name") is False     # right: left alone
+        autostart.enable(platform, home, old, "Lobby name")
+        assert autostart.reconcile(platform, home, new, "Lobby name") is True      # old path: rewritten
+        assert autostart.current_command(platform, home, "Lobby name") == '/opt/T-Play/T-Play --zone "Lobby name" --autoplay'
+
+
+def test_no_login_entry_from_the_mounted_disk_image(monkeypatch):
+    assert "Applications" in autostart.unsuitable_location("/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play", "darwin")
+    assert autostart.unsuitable_location("/private/var/folders/x/AppTranslocation/y/d/T-Play.app/T-Play", "darwin")
+    assert autostart.unsuitable_location("/Applications/T-Play.app/Contents/MacOS/T-Play", "darwin") == ""
+    assert autostart.unsuitable_location("/Volumes/x/T-Play", "linux") == ""
+    monkeypatch.setattr(sys, "executable", "/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play")
+    with pytest.raises(ValueError):
+        autostart.enable("darwin", "/nonexistent-home")
