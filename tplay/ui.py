@@ -7,7 +7,6 @@ Now playing view.
 """
 
 import datetime as dt
-DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
 import os
 import time
 import random
@@ -26,6 +25,9 @@ from .playlist import Track, is_downloadable, is_url, load_source, network_link,
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
                       play_button, set_play_state, style_sheet, text_button)
 
+DELAY_START_MIN = 5          # delay mode starts once this many minutes are recorded (or the delay, if shorter)
+SMOOTH_FAILS = 2             # failures in a row through the smooth server before a station is played directly
+SMOOTH_OFF_S = 600           # ...and for how long (seconds)
 GB = 1024 ** 3
 
 
@@ -160,6 +162,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.delay_playing = 0             # minutes behind live delay mode plays now
         self.smooth_server = None      # live streams through a buffer in memory (smooth.py)
         self.smooth_link = ""          # the station played through it now
+        self.smooth_fails = {}         # station link -> failures in a row through the smooth server
+        self.smooth_off_until = {}     # station link -> play it directly (no smooth server) until then
         from .awake import KeepAwake
         self.awake = KeepAwake()       # the computer does not go to sleep while the music plays (8 Dec 2026)
         self.awake_off = QtCore.QTimer(self)
@@ -1236,7 +1240,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 source = self.stream_link(track.source)
                 self.smooth_link = ""
                 from . import smooth
-                if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH"):
+                if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH") \
+                        and time.time() >= self.smooth_off_until.get(source, 0):
                     # Through T-Play's buffer in memory: drops shorter than it are never heard (8 Dec 2026).
                     if self.smooth_server is None:
                         self.smooth_server = smooth.SmoothServer()
@@ -1588,6 +1593,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.on_delay, self.delay_off_until = False, time.time() + 300
             self.play_index(self.current, reason="reconnect")
             return
+        if self.smooth_link:
+            # The station did not play through the smooth server (it answered 503, or stopped at once): after
+            # two failures in a row play it directly for a while, as the player did before smooth streams.
+            link = self.smooth_link
+            self.smooth_fails[link] = self.smooth_fails.get(link, 0) + 1
+            if self.smooth_fails[link] >= SMOOTH_FAILS:
+                from . import applog
+                applog.write("Smooth stream failed %d times (%s); playing the station directly for %d minutes"
+                             % (self.smooth_fails[link], self.player.error_text() or "no sound", SMOOTH_OFF_S // 60))
+                self.smooth_fails[link] = 0
+                self.smooth_off_until[link] = time.time() + SMOOTH_OFF_S
+                self.play_index(self.current, reason="reconnect")
+                return
         if self.queue and self.is_live(self.queue[self.current]) and self.delay_ready(self.queue[self.current].source):
             self.play_index(self.current, reason="delay mode")      # internet trouble: carry on from the recording
             return
@@ -1739,6 +1757,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.errors_in_row = 0
                 if self.player.time_ms() > 10000:
                     self.retry_delay = 3
+                    self.smooth_fails.clear()
                 self.apply_meta()
                 self.maybe_crossfade(live)
             self.update_buffer_line()

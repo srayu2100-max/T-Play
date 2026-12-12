@@ -11,7 +11,6 @@ the recording instead, when the stream's licence allows recording.
 """
 
 import hmac
-import http.client
 import http.server
 import re
 import secrets
@@ -19,12 +18,13 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from .net import ssl_context
+from .net import stream_connection
 
 USER_AGENT = "T-Play smooth stream"
 MAX_META_INTERVAL = 65536
 DEFAULT_RATE = 16000             # bytes per second when the station does not say (128 kbit/s)
 IDLE_STOP_S = 120                # a station nobody listens to is let go after this long
+MAX_NON_AUDIO = 5                # this many answers in a row that are not audio (a login page, an error page): give up
 DRY_WAIT_S = 45                  # how long a listener waits for the station to come back when the buffer is empty
 
 
@@ -46,7 +46,15 @@ class Feed:
         self.drops, self.connected_at = [], 0.0
         self.listeners, self.last_used = 0, time.time()
         self.stop = threading.Event()
+        self.last_error, self.non_audio = "", 0
         threading.Thread(target=self.run, daemon=True).start()
+
+    def fail(self, reason):
+        """Remember why the station could not be read, and write it to the log once for each new reason."""
+        if reason != self.last_error:
+            self.last_error = reason
+            from . import applog
+            applog.write("Smooth stream %s: %s" % (re.sub(r"[?#].*", "", self.url), reason))
 
     @property
     def end(self):
@@ -60,19 +68,27 @@ class Feed:
         return max(0.0, (self.end - pos) / self.rate())
 
     def run(self):
+        try:
+            self.loop()
+        finally:
+            self.stop.set()         # a Feed whose thread has ended is never reused: the next listener makes a new one
+
+    def loop(self):
         wait = 1
         while not self.stop.is_set():
             if time.time() - self.last_used > IDLE_STOP_S and self.listeners == 0:
-                self.stop.set()
                 break
             try:
                 self.read_once(self.url)
                 wait = 1
-            except Exception:
-                pass
-            if self.stop.is_set() or self.state == "unsupported":
+            except Exception as error:
+                self.fail("%s" % (error or type(error).__name__))
+            if self.stop.is_set():
                 break
-            if self.state == "playing":
+            if self.non_audio >= MAX_NON_AUDIO:
+                self.state = "unsupported"
+                break
+            if self.state == "playing" or self.non_audio:
                 self.drops = [t for t in self.drops if t > time.time() - 86400] + [time.time()]
             self.state = "reconnecting"
             self.stop.wait(wait)
@@ -81,10 +97,7 @@ class Feed:
     def read_once(self, url, hops=0):
         parts = urlparse(url)
         path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
-        if parts.scheme == "https":
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=10, context=ssl_context())
-        else:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
+        conn = stream_connection(parts)
         try:
             conn.request("GET", path, headers={"Icy-MetaData": "1", "User-Agent": USER_AGENT})
             response = conn.getresponse()
@@ -95,8 +108,10 @@ class Feed:
                 raise OSError("stream answered %d" % response.status)
             mime = (response.getheader("content-type") or "audio/mpeg").split(";")[0].strip().lower()
             if not mime.startswith("audio/") and mime not in ("application/ogg", "application/octet-stream"):
-                self.state = "unsupported"
-                return
+                # A hotel Wi-Fi login page or a CDN error page: not a reason to give up on the station for good.
+                self.non_audio += 1
+                raise OSError("answered %s, not audio" % (mime or "nothing"))
+            self.non_audio = 0
             self.mime = mime if mime.startswith("audio/") or mime == "application/ogg" else "audio/mpeg"
             try:
                 self.kbps = int((response.getheader("icy-br") or "0").split(",")[0])
@@ -109,6 +124,7 @@ class Feed:
             if not 0 < interval <= MAX_META_INTERVAL:
                 interval = 0
             self.state, self.connected_at = "playing", time.time()
+            self.last_error = ""
             left = interval
             while not self.stop.is_set():
                 if time.time() - self.last_used > IDLE_STOP_S and self.listeners == 0:
@@ -145,7 +161,7 @@ class Feed:
         hour = time.time() - 3600
         return {"state": self.state, "kbps": self.kbps, "drops_hour": len([t for t in self.drops if t > hour]),
                 "depth": round(self.depth(pos if pos is not None else self.end - self.rate() * self.keep_s)),
-                "seconds": self.keep_s}
+                "seconds": self.keep_s, "error": self.last_error}
 
 
 class SmoothServer:

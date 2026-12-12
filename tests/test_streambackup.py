@@ -356,3 +356,31 @@ def test_a_60_minute_delay_starts_after_minutes_not_an_hour(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_the_recorder_records_an_icy_status_line_station(qapp, tmp_path, monkeypatch):
+    from test_smooth import ICY, RawStation
+    monkeypatch.setattr(sb, "SEGMENT_S", 1)
+    station = RawStation([(ICY, True)])
+    rec = sb.Recorder(str(tmp_path))
+    try:
+        rec.record(station.url, keep_hours=10)
+        assert wait(lambda: len(sb.pieces(str(tmp_path), station.url)) >= 1)
+        assert rec.state == "recording"
+    finally:
+        rec.stop()
+        station.close()
+
+
+def test_the_recorder_retries_after_a_login_page_and_keeps_the_reason(qapp, tmp_path, monkeypatch):
+    from test_smooth import ICY, LOGIN_PAGE, RawStation
+    monkeypatch.setattr(sb, "SEGMENT_S", 1)
+    station = RawStation([(LOGIN_PAGE, False), (ICY, True)])
+    rec = sb.Recorder(str(tmp_path))
+    try:
+        rec.record(station.url, keep_hours=10)
+        assert wait(lambda: rec.state == "recording", 20)
+        assert station.connections >= 2
+    finally:
+        rec.stop()
+        station.close()

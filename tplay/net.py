@@ -20,3 +20,50 @@ def ssl_context():
         except Exception:
             pass
     return _context
+
+
+# ---- Shoutcast "ICY 200 OK" ---------------------------------------------------------------------------------------
+# Shoutcast v1 (and v2 in legacy mode) starts its answer with "ICY 200 OK" instead of "HTTP/1.x 200". Python's
+# http.client rejects that line (BadStatusLine); FFmpeg accepts it. T-Play's own readers use these classes.
+
+import http.client  # noqa: E402
+
+
+class IcyResponse(http.client.HTTPResponse):
+    def _read_status(self):
+        line = str(self.fp.readline(65537), "iso-8859-1")
+        if len(line) > 65536:
+            raise http.client.LineTooLong("status line")
+        if not line:
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        if line.startswith("ICY "):
+            line = "HTTP/1.0 " + line[4:]
+        try:
+            version, status, *reason = line.split(None, 2)
+        except ValueError:
+            raise http.client.BadStatusLine(line)
+        reason = reason[0].strip() if reason else ""
+        if not version.startswith("HTTP/"):
+            raise http.client.BadStatusLine(line)
+        try:
+            code = int(status)
+        except ValueError:
+            raise http.client.BadStatusLine(line)
+        if code < 100 or code > 999:
+            raise http.client.BadStatusLine(line)
+        return version, code, reason
+
+
+class IcyHTTPConnection(http.client.HTTPConnection):
+    response_class = IcyResponse
+
+
+class IcyHTTPSConnection(http.client.HTTPSConnection):
+    response_class = IcyResponse
+
+
+def stream_connection(parts, timeout=10):
+    """A connection to the host of urlparse() `parts` that also understands Shoutcast's "ICY 200 OK"."""
+    if parts.scheme == "https":
+        return IcyHTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=ssl_context())
+    return IcyHTTPConnection(parts.hostname, parts.port, timeout=timeout)

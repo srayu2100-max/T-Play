@@ -15,7 +15,6 @@ Only plain internet-radio links (Icecast / Shoutcast, MP3 / AAC over http or htt
 
 import hashlib
 import hmac
-import http.client
 import http.server
 import json
 import os
@@ -30,13 +29,14 @@ from urllib.parse import urlparse
 
 from PySide6 import QtCore
 
-from .net import ssl_context
+from .net import stream_connection
 from .playlist import USER_AGENT
 
 SEGMENT_S = 60                  # one piece = 1 minute (short, so delay mode can stay only a few minutes behind)
 MAGIC = b"TPB1"
 SCHEME = "tplay-backup:"        # how a recorded piece appears in the queue
 MAX_META_INTERVAL = 256 * 1024
+MAX_NON_AUDIO = 5               # answers in a row that are not audio before a stream is given up
 SUFFIX = ".tpb"
 
 
@@ -203,6 +203,8 @@ class Recorder(QtCore.QObject):
         self.link = ""              # the link recorded: the stream's own, or its low-data link
         self.kbps = 0               # the quality coming in (kbit/s), from the station or measured
         self.drops = []             # when the connection dropped (times), for the status and Auto quality
+        self.last_error = ""        # why the stream could not be recorded (for the log and for Talio)
+        self._non_audio = 0
 
     def record(self, url, keep_hours=10, link=None):
         """Record the stream url (or stop, for ""), from link if given (a lower-quality link of the same stream:
@@ -212,6 +214,7 @@ class Recorder(QtCore.QObject):
         if url == self.url and link == self.link and self._thread and self._thread.is_alive():
             return
         self.stop()
+        self._non_audio, self.last_error = 0, ""
         self.url, self.link = url or "", link or ""
         if not self.url:
             return
@@ -229,7 +232,8 @@ class Recorder(QtCore.QObject):
     def info(self):
         """For the status line and Talio."""
         return {"state": self.state, "kbps": self.kbps, "station": self.station, "link": self.link,
-                "drops_hour": self.drops_since(3600), "drops_today": self.drops_since(86400)}
+                "drops_hour": self.drops_since(3600), "drops_today": self.drops_since(86400),
+                "error": self.last_error}
 
     def stop(self):
         self._stop.set()
@@ -250,8 +254,16 @@ class Recorder(QtCore.QObject):
             try:
                 self._record_once(link or url, key, folder, stop)
                 wait = 5
-            except Exception:
-                pass
+            except Exception as error:
+                reason = "%s" % (error or type(error).__name__)
+                if reason != self.last_error:
+                    self.last_error = reason
+                    from . import applog
+                    applog.write("Recording %s: %s" % (re.sub(r"[?#].*", "", url), reason))
+            if self._non_audio >= MAX_NON_AUDIO and not stop.is_set():
+                self._set("unsupported")
+                stop.set()
+                break
             if not stop.is_set() and self.state == "recording":
                 self.drops = [t for t in self.drops if t >= time.time() - 86400] + [time.time()]
             if stop.is_set():
@@ -263,10 +275,7 @@ class Recorder(QtCore.QObject):
     def _record_once(self, url, key, folder, stop):
         parts = urlparse(url)
         path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
-        if parts.scheme == "https":
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=10, context=ssl_context())
-        else:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
+        conn = stream_connection(parts)
         try:
             conn.request("GET", path, headers={"Icy-MetaData": "1", "User-Agent": USER_AGENT})
             response = conn.getresponse()
@@ -277,9 +286,10 @@ class Recorder(QtCore.QObject):
                 raise OSError("stream answered %d" % response.status)
             mime = (response.getheader("content-type") or "audio/mpeg").split(";")[0].strip().lower()
             if not mime.startswith("audio/") and mime not in ("application/ogg", "application/octet-stream"):
-                self._set("unsupported")
-                stop.set()
-                return
+                self._non_audio += 1            # a login page or an error page: try again, give up after a few
+                raise OSError("answered %s, not audio" % (mime or "nothing"))
+            self._non_audio = 0
+            self.last_error = ""
             try:
                 interval = int(response.getheader("icy-metaint") or 0)
             except ValueError:
