@@ -88,7 +88,7 @@ def test_download_checks_size_and_fingerprint(tmp_path, server):
     with pytest.raises(ValueError, match="fingerprint"):
         updater.download(bad, str(tmp_path / "dl2"))
     assert os.listdir(tmp_path / "dl2") == []
-    short = updater.Update("9.9.9", good.url, good.name, len(data) + 5, "", base)
+    short = updater.Update("9.9.9", good.url, good.name, len(data) + 5, "sha256:" + hashlib.sha256(data).hexdigest(), base)
     with pytest.raises(ValueError, match="incomplete"):
         updater.download(short, str(tmp_path / "dl3"))
 
@@ -211,7 +211,7 @@ def test_a_download_that_keeps_failing_says_so_and_keeps_what_it_has(tmp_path):
         raise OSError("timed out")
     import urllib.request
     url = "https://github.com/x/releases/download/v9/T-Play-Windows-Setup.exe"
-    update = updater.Update("9.9.9", url, "T-Play-Windows-Setup.exe", 10, "", url)
+    update = updater.Update("9.9.9", url, "T-Play-Windows-Setup.exe", 10, "sha256:" + "a" * 64, url)
     original = urllib.request.urlopen
     urllib.request.urlopen = refuse
     try:
@@ -219,3 +219,161 @@ def test_a_download_that_keeps_failing_says_so_and_keeps_what_it_has(tmp_path):
             updater.download(update, str(tmp_path / "dl"), attempts=3, wait=lambda _s: None)
     finally:
         urllib.request.urlopen = original
+
+
+# ---- what makes an update acceptable (security audit, finding 10) ----------------------------------------------
+
+REAL = "https://github.com/srayu2100-max/T-Play/releases/download/v9.9.9/T-Play-Linux.tar.gz"
+
+
+def test_an_update_with_no_fingerprint_is_refused_unless_it_is_from_the_release_address(tmp_path, server):
+    web, base = server
+    data = b"new T-Play" * 1000
+    (web / "T-Play-Linux.tar.gz").write_bytes(data)
+    # No digest and not from the project's release address (a local address, another repository, plain http).
+    for url in (base + "/T-Play-Linux.tar.gz", "https://github.com/someone/else/releases/download/v9/x.tar.gz",
+                REAL.replace("https://", "http://"), "https://api.github.com/x"):
+        update = updater.Update("9.9.9", url, "T-Play-Linux.tar.gz", len(data), "", url)
+        with pytest.raises(ValueError, match="fingerprint"):
+            updater.download(update, str(tmp_path / "dl"))
+    assert not os.path.exists(tmp_path / "dl") or os.listdir(tmp_path / "dl") == []
+    # A malformed digest counts as none.
+    update = updater.Update("9.9.9", base + "/T-Play-Linux.tar.gz", "T-Play-Linux.tar.gz", len(data), "sha256:abc", base)
+    with pytest.raises(ValueError):
+        updater.download(update, str(tmp_path / "dl"))
+    # No size announced: nothing to check against.
+    with pytest.raises(ValueError):
+        updater.verification(updater.Update("9.9.9", REAL, "T-Play-Linux.tar.gz", 0, "", REAL))
+    assert updater.verification(updater.Update("9.9.9", REAL, "T-Play-Linux.tar.gz", 10, "", REAL)) == "size"
+    with pytest.raises(ValueError, match="bigger"):
+        updater.verification(updater.Update("9.9.9", REAL, "T-Play-Linux.tar.gz", 2 * 1024 ** 3, "", REAL))
+
+
+def test_size_only_updates_from_the_release_address_are_checked_for_size_and_never_resumed(tmp_path, monkeypatch):
+    data = b"X" * 5000
+    folder = tmp_path / "dl"
+    folder.mkdir()
+    update = updater.Update("9.9.9", REAL, "T-Play-Linux.tar.gz", len(data), "", REAL)
+    planted = folder / updater.part_name(update)
+    planted.write_bytes(b"PLANTED" * 100)
+    seen = []
+
+    def fake_download(upd, part, progress, timeout):
+        seen.append(os.path.exists(part))
+        Path(part).write_bytes(data)
+    monkeypatch.setattr(updater, "_download_once", fake_download)
+    path = updater.download(update, str(folder))
+    assert seen == [False] and Path(path).read_bytes() == data       # the planted part was thrown away first
+    short = updater.Update("9.9.9", REAL, "T-Play-Linux.tar.gz", len(data) + 1, "", REAL)
+    with pytest.raises(ValueError, match="incomplete"):
+        updater.download(short, str(folder))
+
+
+def test_a_stale_part_of_the_announced_size_is_not_installed(tmp_path, server):
+    web, base = server
+    data = b"genuine update" * 1000
+    (web / "T-Play-Linux.tar.gz").write_bytes(data)
+    update = updater.Update("9.9.9", base + "/T-Play-Linux.tar.gz", "T-Play-Linux.tar.gz", len(data),
+                            "sha256:" + hashlib.sha256(data).hexdigest(), base)
+    folder = tmp_path / "dl"
+    folder.mkdir()
+    old_style = folder / "T-Play-Linux.tar.gz.part"
+    old_style.write_bytes(b"x" * len(data))                          # the name every version used to share
+    other = folder / "T-Play-Linux.tar.gz.0.5.0.1234.part"
+    other.write_bytes(b"y" * 10)
+    named = folder / updater.part_name(update)
+    named.write_bytes(b"z" * len(data))                              # right size, wrong content, right name
+    with pytest.raises(ValueError, match="fingerprint"):
+        updater.download(update, str(folder))
+    assert not old_style.exists() and not other.exists() and not named.exists()
+    path = updater.download(update, str(folder))                     # and a clean try works
+    assert Path(path).read_bytes() == data
+    assert updater.part_name(update) != updater.part_name(
+        updater.Update("9.9.10", update.url, update.name, update.size, update.digest, base))
+
+
+def test_an_update_bigger_than_announced_is_stopped(tmp_path, server):
+    web, base = server
+    data = b"A" * 100000
+    (web / "T-Play-Linux.tar.gz").write_bytes(data)
+    update = updater.Update("9.9.9", base + "/T-Play-Linux.tar.gz", "T-Play-Linux.tar.gz", 1000,
+                            "sha256:" + hashlib.sha256(data).hexdigest(), base)
+    with pytest.raises(ValueError, match="bigger"):
+        updater.download(update, str(tmp_path / "dl"))
+    assert os.listdir(tmp_path / "dl") == []
+
+
+def run_mac_helper(tmp_path, signed_old, new_ok):
+    """Run the macOS update helper on this computer with pretend hdiutil, ditto, codesign and spctl."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "hdiutil").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "ditto").write_text('#!/bin/sh\nmkdir -p "$2"; echo new > "$2/marker"\n')
+    (bin_dir / "codesign").write_text('#!/bin/sh\ncase "$4" in *.new) [ "$NEW_OK" = 1 ] || exit 1;; *) [ "$OLD_SIGNED" = 1 ] || exit 1;; esac\nexit 0\n')
+    (bin_dir / "spctl").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "open").write_text("#!/bin/sh\nexit 0\n")
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    target = tmp_path / "T-Play.app"
+    target.mkdir()
+    (target / "marker").write_text("old")
+    helper = tmp_path / "update.sh"
+    helper.write_text(updater.MAC_HELPER)
+    env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]), OLD_SIGNED="1" if signed_old else "0",
+               NEW_OK="1" if new_ok else "0")
+    out = subprocess.run(["/bin/sh", str(helper), "999999", str(tmp_path / "x.dmg"), str(target), "0"], env=env,
+                         capture_output=True, text=True, timeout=60).stdout
+    return out, (target / "marker").read_text().strip()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the macOS helper with /bin/sh")
+def test_the_mac_helper_keeps_gatekeepers_checks(tmp_path):
+    assert "xattr" not in updater.MAC_HELPER and "codesign --verify --deep --strict" in updater.MAC_HELPER
+    out, marker = run_mac_helper(tmp_path / "a", signed_old=True, new_ok=False)
+    assert "not installed" in out and marker == "old"                # a bad signature never replaces a good app
+    out, marker = run_mac_helper(tmp_path / "b", signed_old=True, new_ok=True)
+    assert "installed" in out and marker == "new"
+    out, marker = run_mac_helper(tmp_path / "c", signed_old=False, new_ok=False)   # an unsigned copy can still update
+    assert "installed" in out and marker == "new"
+
+
+def test_the_install_scope_comes_from_the_uninstall_entry_not_from_the_folder():
+    exe = "/home/u/Apps/T-Play/T-Play.exe"
+    here = os.path.dirname(exe)
+    entries = lambda hkcu=None, hklm=None: (lambda hive: {"HKCU": hkcu, "HKLM": hklm}[hive])      # noqa: E731
+    # A per-user install in a folder of the user's choosing (not AppData\Local): still per-user, no admin needed.
+    assert updater.windows_install_scope(exe, entries(hkcu=here), can_write=lambda f: False, is_admin=False) == "/CURRENTUSER"
+    # An all-users install: an administrator is needed, otherwise /ALLUSERS.
+    with pytest.raises(updater.NeedsAdministrator, match="administrator"):
+        updater.windows_install_scope(exe, entries(hklm=here), can_write=lambda f: True, is_admin=False)
+    assert updater.windows_install_scope(exe, entries(hklm=here), is_admin=True) == "/ALLUSERS"
+    # No entry (a copy that was moved): a folder the user can write to is theirs; one they cannot needs an administrator.
+    assert updater.windows_install_scope(exe, entries(), can_write=lambda f: True, is_admin=False) == "/CURRENTUSER"
+    with pytest.raises(updater.NeedsAdministrator):
+        updater.windows_install_scope(exe, entries(), can_write=lambda f: False, is_admin=False)
+    # An entry for another folder does not count.
+    assert updater.windows_install_scope(exe, entries(hkcu="/elsewhere"), can_write=lambda f: True) == "/CURRENTUSER"
+
+
+def test_the_publisher_name_is_what_counts_not_the_whole_subject():
+    assert updater.publisher('CN=Example Ltd, O=Example, L=Paris, C=FR') == "example ltd"
+    assert updater.publisher('CN="Example, Ltd", O=X') == "example, ltd"
+    assert updater.publisher("O=Only Org, C=FR") == "only org" and updater.publisher("") == ""
+
+
+def test_signer_policy():
+    class Done:
+        def __init__(self, text):
+            self.stdout = text
+
+    def runner(answers):
+        return lambda command, **kw: Done(answers[command[-1]])
+    old = "Valid\nCN=Example Ltd, O=Example, C=FR"
+    renewed = "Valid\nCN=Example Ltd, O=Example Holdings, L=Paris, C=FR, SERIALNUMBER=123"
+    updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": old, "setup.exe": renewed}))
+    for bad in ("Valid\nCN=Somebody Else", "NotSigned\n", "HashMismatch\nCN=Example Ltd", ""):
+        with pytest.raises(ValueError, match="by hand"):                    # signed copy, unsigned/other installer
+            updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": old, "setup.exe": bad}))
+    # Both unsigned: allowed (the digest is still required). Unsigned copy, signed installer: allowed too.
+    updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "NotSigned\n", "setup.exe": "NotSigned\n"}))
+    updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "NotSigned\n", "setup.exe": old}))

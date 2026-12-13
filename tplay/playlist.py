@@ -1,6 +1,7 @@
 """Tracks and playlist loading: files, folders, URLs, M3U/PLS/XSPF playlists."""
 
 import os
+import re
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -105,11 +106,17 @@ def is_downloadable(track):
 
 
 def resolve(base, ref):
-    """Turn a playlist entry into a full path or URL."""
+    """Turn a playlist entry into a full path or URL. None when a playlist loaded from a web link points
+    somewhere it may not: a list from the internet can only name web links (http, https), or entries
+    relative to its own address - never this computer's files, a drive letter or a network share."""
+    if is_url(base):
+        # "/etc/passwd" on a web list means that address on the list's own web server, never a file here.
+        if ref.startswith("\\") or re.match(r"[A-Za-z]:[\\/]", ref):        # \\host\share, C:\Users\...
+            return None
+        joined = urljoin(base, ref)
+        return joined if urlparse(joined).scheme in ("http", "https") else None
     if is_url(ref) or os.path.isabs(ref):
         return ref
-    if is_url(base):
-        return urljoin(base, ref)
     return os.path.normpath(os.path.join(os.path.dirname(base), ref))
 
 
@@ -128,7 +135,9 @@ def parse_m3u(text, base):
             continue
         if line.startswith("#"):
             continue
-        tracks.append(Track(resolve(base, line), title, artist))
+        target = resolve(base, line)
+        if target:
+            tracks.append(Track(target, title, artist))
         title, artist = "", ""
     return tracks
 
@@ -144,7 +153,8 @@ def parse_pls(text, base):
             files[int(low[4:])] = value
         elif low.startswith("title") and low[5:].isdigit():
             titles[int(low[5:])] = value
-    return [Track(resolve(base, files[n]), titles.get(n, "")) for n in sorted(files) if files[n]]
+    return [Track(target, titles.get(n, "")) for n in sorted(files) if files[n]
+            for target in [resolve(base, files[n])] if target]
 
 
 def parse_xspf(text, base):
@@ -160,9 +170,12 @@ def parse_xspf(text, base):
         if not location:
             continue
         if location.startswith("file://"):
+            if is_url(base):
+                continue                      # a list from the internet may not point at files on this computer
             location = unquote(urlparse(location).path)
-        tracks.append(Track(resolve(base, location), fields.get("title", ""),
-                            fields.get("creator", ""), fields.get("album", "")))
+        target = resolve(base, location)
+        if target:
+            tracks.append(Track(target, fields.get("title", ""), fields.get("creator", ""), fields.get("album", "")))
     return tracks
 
 

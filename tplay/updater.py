@@ -13,6 +13,7 @@ TPLAY_PRETEND_VERSION makes this copy report an older version.
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,8 @@ DEFAULT_API = "https://api.github.com/repos/%s/releases/latest" % REPO
 TRUSTED_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com",
                  "release-assets.githubusercontent.com", "github-releases.githubusercontent.com")
 CHECK_EVERY_HOURS = 6
+MAX_UPDATE_BYTES = 1024 ** 3        # no update file is bigger than this
+RELEASE_PATH = "/%s/releases/download/" % REPO   # where this project's release files live on GitHub
 
 
 @dataclass
@@ -163,6 +166,33 @@ def check(release=None, platform=None, kind=None):
     return None
 
 
+def verification(update):
+    """How this update will be checked: "digest" (its SHA-256 fingerprint from GitHub) or "size" (no fingerprint, but
+    it comes from this project's own release address over https and its size is announced). Raises ValueError
+    for an update that can be checked in neither way."""
+    digest = (update.digest or "").strip().lower()
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        mode = "digest"
+    else:
+        parts = urlparse(update.url)
+        if not (parts.scheme == "https" and parts.hostname == "github.com" and parts.path.startswith(RELEASE_PATH)
+                and update.size > 0):
+            raise ValueError("This update has no SHA-256 fingerprint and does not come from T-Play's release "
+                             "address, so it was not installed. Download it from %s" % RELEASES_PAGE)
+        mode = "size"
+    if update.size > MAX_UPDATE_BYTES:
+        raise ValueError("The update file is bigger than any T-Play update, so it was not installed.")
+    return mode
+
+
+def part_name(update):
+    """The name of the partly downloaded file: one per version and fingerprint, so a file left from another
+    download (or put there) is never taken for this one."""
+    digest = (update.digest or "").lower()
+    tag = digest.split(":", 1)[1][:16] if digest.startswith("sha256:") else "size"
+    return "%s.%s.%s.part" % (update.name, re.sub(r"[^0-9A-Za-z.]", "_", str(update.version)), tag)
+
+
 def download(update, folder, progress=None, timeout=30, attempts=10, status=None, wait=None):
     """Download the update into folder and return the file's path. Checks size and SHA-256.
 
@@ -170,11 +200,24 @@ def download(update, folder, progress=None, timeout=30, attempts=10, status=None
     connection drops or stalls, it waits a little and carries on from where it stopped (the part already
     downloaded is kept, also for the next try), up to attempts times.
     progress(percent, bytes done, bytes in all) is called as it goes (percent is -1 when the size is unknown);
-    status(text) says when it is trying again."""
+    status(text) says when it is trying again.
+
+    The file is always checked against its SHA-256 fingerprint, also when a part of the right size was already
+    there. An update with no fingerprint is only taken from this project's release address with its announced size
+    (see verification()); then a part of an earlier try is never carried on from."""
     import time
+    mode = verification(update)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, update.name)
-    part = path + ".part"
+    part = os.path.join(folder, part_name(update))
+    for name in os.listdir(folder):                    # parts of other versions, and old-style names
+        if name.endswith(".part") and name != os.path.basename(part):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+    if mode == "size" and os.path.exists(part):
+        os.remove(part)                                # nothing proves what is in it
     wait = wait or time.sleep
     for attempt in range(1, attempts + 1):
         try:
@@ -201,7 +244,7 @@ def download(update, folder, progress=None, timeout=30, attempts=10, status=None
     if update.size and done != update.size:
         os.remove(part)
         raise ValueError("The update download was incomplete.")
-    if update.digest.startswith("sha256:") and sha.hexdigest() != update.digest.split(":", 1)[1].lower():
+    if mode == "digest" and sha.hexdigest() != update.digest.strip().split(":", 1)[1].lower():
         os.remove(part)
         raise ValueError("The update file does not match its published fingerprint.")
     os.replace(part, path)
@@ -247,6 +290,8 @@ def _download_once(update, part, progress, timeout):
                     break
                 out.write(chunk)
                 done += len(chunk)
+                if update.size and done > update.size:
+                    raise ValueError("The update download is bigger than announced.")
                 if progress:
                     progress(min(100, done * 100 // update.size) if update.size else -1, done, update.size or 0)
     if update.size and done < update.size:
@@ -266,10 +311,19 @@ hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" || { echo "could no
 rm -rf "$target.new"
 if ! ditto "$mnt/T-Play.app" "$target.new"; then hdiutil detach "$mnt" -quiet; echo "copy failed"; exit 1; fi
 hdiutil detach "$mnt" -quiet
+# Gatekeeper's quarantine mark is left alone. A copy that was signed must be replaced by a signed one that macOS
+# accepts: the new app has to pass the same checks the running one passes.
+if codesign --verify --deep --strict "$target" >/dev/null 2>&1; then
+  if ! codesign --verify --deep --strict "$target.new" >/dev/null 2>&1; then
+    rm -rf "$target.new"; echo "the new app's signature is not valid: not installed"; exit 1
+  fi
+  if spctl --assess --type execute "$target" >/dev/null 2>&1 && ! spctl --assess --type execute "$target.new" >/dev/null 2>&1; then
+    rm -rf "$target.new"; echo "macOS does not accept the new app: not installed"; exit 1
+  fi
+fi
 rm -rf "$target.old"
 if mv "$target" "$target.old" && mv "$target.new" "$target"; then
   rm -rf "$target.old"
-  xattr -dr com.apple.quarantine "$target" 2>/dev/null
   echo "installed"
 else
   [ -d "$target.old" ] && [ ! -d "$target" ] && mv "$target.old" "$target"
@@ -325,6 +379,110 @@ exit 0
 '''
 
 
+def windows_signer(path, run=subprocess.run):
+    """(status, signer) of a Windows file's Authenticode signature, e.g. ("Valid", "CN=...")."""
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $args[0]; $s.Status; "
+              "if ($s.SignerCertificate) { $s.SignerCertificate.Subject }")
+    done = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script, path], capture_output=True,
+               text=True, timeout=60)
+    lines = (done.stdout or "").strip().splitlines()
+    return (lines[0].strip() if lines else ""), (lines[1].strip() if len(lines) > 1 else "")
+
+
+def publisher(subject):
+    """The publisher name in a certificate subject: its CN, else its O. A renewed certificate keeps this name
+    while other parts (L, C, serial number, OV or EV) may change."""
+    import re
+    for field in ("CN", "O"):
+        match = re.search(r'(?:^|,\s*)%s=("(?:[^"]|"")*"|[^,]*)' % field, subject or "")
+        if match and match.group(1).strip('" '):
+            return match.group(1).strip('" ').lower()
+    return ""
+
+
+def check_windows_signature(installer, current_exe, run=subprocess.run):
+    """Policy: when the T-Play running now is signed, the installer must be validly signed by the same publisher name
+    (CN, or O), else it is refused. When this copy is not signed there is nothing to compare with: the installer is
+    allowed (it still needs its SHA-256 fingerprint). Raises ValueError, saying how to install by hand."""
+    try:
+        status, signer = windows_signer(current_exe, run)
+    except (OSError, subprocess.SubprocessError):
+        return                                   # no way to look at this copy's own signature
+    if status != "Valid":
+        return
+    new_status, new_signer = windows_signer(installer, run)
+    if new_status != "Valid" or not publisher(signer) or publisher(new_signer) != publisher(signer):
+        raise ValueError("The update's signature is not from the same publisher as this T-Play (%s): not installed. "
+                         "Download the setup from %s and run it by hand." % (new_status or "no signature",
+                                                                           RELEASES_PAGE))
+
+
+APP_ID = "{8C5E2F4A-6B1D-4C3E-9A7F-2D4B6E8F1A3C}"     # AppId in packaging/windows/T-Play.iss
+
+
+class NeedsAdministrator(ValueError):
+    """This copy was installed for every user and only an administrator can update it."""
+
+
+def _registry_location(hive, wow=0):
+    """InstallLocation of T-Play's uninstall entry in a registry hive ("HKCU" or "HKLM"), or None."""
+    import winreg
+    root = winreg.HKEY_CURRENT_USER if hive == "HKCU" else winreg.HKEY_LOCAL_MACHINE
+    try:
+        with winreg.OpenKey(root, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\%s_is1" % APP_ID, 0,
+                            winreg.KEY_READ | wow) as key:
+            return winreg.QueryValueEx(key, "InstallLocation")[0]
+    except OSError:
+        return None
+
+
+def _can_write(folder):
+    try:
+        probe = os.path.join(folder, ".tplay-write-test-%d" % os.getpid())
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def windows_install_scope(executable, registry=None, can_write=None, is_admin=None):
+    """"/CURRENTUSER" or "/ALLUSERS": how the running copy was installed, so the silent installer updates it and
+    does not make a second copy. Read from the installer's own uninstall entry (HKCU: this user only, HKLM: every
+    user) whose InstallLocation is this copy's folder, not guessed from the folder: a per-user install may be
+    anywhere. Without an entry (a copy that was moved), a folder this user can write to counts as per-user.
+    Raises NeedsAdministrator when only an administrator can update this copy."""
+    registry = registry or _registry_location
+    folder = os.path.normcase(os.path.abspath(os.path.dirname(executable)))
+
+    def same(location):
+        return bool(location) and os.path.normcase(os.path.abspath(str(location))) == folder
+    try:
+        if same(registry("HKCU")):
+            return "/CURRENTUSER"
+        if same(registry("HKLM")):
+            all_users = True
+        else:
+            all_users = None
+    except (ImportError, OSError):               # not Windows: no registry
+        all_users = None
+    if all_users is None:
+        if (can_write or _can_write)(os.path.dirname(executable)):
+            return "/CURRENTUSER"
+        all_users = True
+    if is_admin is None:
+        try:
+            import ctypes
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            is_admin = False
+    if not is_admin:
+        raise NeedsAdministrator("This copy of T-Play is installed for every user of this computer: an administrator "
+                                 "must update it (or run the new setup as administrator).")
+    return "/ALLUSERS"
+
+
 def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pid=None):
     """Start installing the downloaded file. The caller must then quit T-Play promptly.
     Returns the log file the helper writes to."""
@@ -333,7 +491,8 @@ def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pi
     log_folder = log_folder or os.path.dirname(path)
     log = os.path.join(log_folder, "update.log")
     if kind == "setup":
-        command = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+        check_windows_signature(path, executable)
+        command = [path, windows_install_scope(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                    "/RELAUNCH=%d" % int(relaunch), "/LOG=%s" % log]
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen(command, creationflags=flags, close_fds=True)

@@ -58,8 +58,14 @@ def single_instance(config_dir):
     """Return a server for this copy, or None after asking the copy already running to show itself."""
     from PySide6 import QtNetwork
 
-    from .zones import instance_name
-    name = instance_name(config_dir)
+    from .zones import foreign_socket, socket_name
+    name = socket_name(config_dir)
+    if foreign_socket(name):
+        # A socket made by another user of this computer is not "T-Play already running": take its place.
+        try:
+            os.remove(name)
+        except OSError:
+            pass
     socket = QtNetwork.QLocalSocket()
     socket.connectToServer(name)
     if socket.waitForConnected(500):
@@ -69,7 +75,10 @@ def single_instance(config_dir):
         return None
     QtNetwork.QLocalServer.removeServer(name)  # left behind if T-Play crashed
     server = QtNetwork.QLocalServer()
-    server.listen(name)
+    server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)     # this user only
+    if not server.listen(name):
+        from . import applog
+        applog.write("The single-copy socket could not be made (%s): %s" % (name, server.errorString()))
     return server
 
 

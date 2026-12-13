@@ -315,7 +315,8 @@ def test_bad_schedule_from_talio_is_dropped(qapp, tmp_path):
         bad = [{"id": "abc", "kind": "playlist", "source": "x", "days": None, "date": "", "start": "09:00", "end": "10:00"},
                {"id": 2, "kind": "playlist", "source": "x", "days": None, "date": "2026-12-24", "start": "09:00", "end": "10:00"},
                {"id": 3, "kind": "playlist", "source": "x", "days": "0,1", "start": "07:75", "end": "10:00"}, 5, None]
-        ann = [{"id": 1, "source": "a.mp3", "days": None, "times": None}, {"id": 2, "source": "a.mp3", "days": [1], "times": ["08:00"]}]
+        jingle = str(tmp_path / "a.mp3")                  # in a folder this computer already uses (see tplay/sources.py)
+        ann = [{"id": 1, "source": jingle, "days": None, "times": None}, {"id": 2, "source": jingle, "days": [1], "times": ["08:00"]}]
         win.apply_talio_config({"schedule": [good] + bad, "announcements": ann,
                                 "hours": {"0": ["07:75", "23:00"], "1": ["08:00", "22:00"], "2": 5}}, "v2")
         ids = [i["id"] for i in win.settings["schedule"]]

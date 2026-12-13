@@ -39,6 +39,15 @@ def sender(settings):
     return sent_from or (user if "@" in user else "")
 
 
+def one_line(text, limit=200):
+    """text on one line: line breaks and other control characters become a space (a zone name sent over the network
+    must never break an email header, or the alert for that zone would not be sent)."""
+    import re
+    if text is None:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(text))).strip()[:limit]
+
+
 def recipients(text):
     return [part.strip() for part in text.replace(";", ",").split(",") if "@" in part]
 
@@ -57,7 +66,7 @@ def send(settings, subject, body, timeout=20):
         raise ValueError("Type the address the alerts should come from.")
     message["From"] = "%s <%s>" % (APP_NAME, from_address)
     message["To"] = ", ".join(to)
-    message["Subject"] = subject
+    message["Subject"] = one_line(subject)
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain="t-play.local")
     message.set_content(body + "\n\n-- \nSent by %s on %s." % (APP_NAME, socket.gethostname()))

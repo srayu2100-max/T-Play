@@ -51,8 +51,15 @@ RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "a
           "stream_delay_minutes": (2, 120), "stream_buffer_s": (0, 120)}
 
 
-def clean_config(values):
-    """Settings from Talio, kept only when they make sense: numbers within their range, a time as HH:MM."""
+def clean_config(values, policy=None, previous=None):
+    """Settings from Talio, kept only when they make sense: numbers within their range, a time as HH:MM.
+    With a sources.SourcePolicy, songs, streams, folders and announcements it refuses are left out too;
+    clean_config_report() says which."""
+    return clean_config_report(values, policy, previous)[0]
+
+
+def clean_config_report(values, policy=None, previous=None):
+    """(settings kept, list of what the source policy left out)."""
     import re
     out = {}
     for key, value in dict(values or {}).items():
@@ -91,7 +98,11 @@ def clean_config(values):
                 and isinstance(value, str) and len(value) > 500:
             continue
         out[key] = value
-    return out
+    refused = []
+    if policy is not None:
+        from .sources import filter_config
+        out, refused = filter_config(out, policy, previous)
+    return out, refused
 
 
 def secure(url):
@@ -317,6 +328,10 @@ class Connection(QtCore.QObject):
         if isinstance(config, dict):
             try:
                 self.window.apply_talio_config(config, str(answer.get("config_version", "")))
+                refused = list(getattr(self.window, "talio_refused", None) or [])
+                if refused:      # optional field "config_warning" (docs/TALIO-API.md): the rest was applied
+                    text = "Left out: " + "; ".join(refused[:5])
+                    self.results.append({"id": "config", "ok": True, "error": "", "config_warning": text[:1000]})
             except Exception as error:         # the commands in the same answer still run
                 from . import applog
                 applog.write("Talio settings could not be applied: %s: %s" % (type(error).__name__, error))
@@ -391,6 +406,15 @@ class Connection(QtCore.QObject):
             pass
 
     def describe(self):
+        text = self._describe()
+        left_out = list(getattr(self.window, "talio_refused", None) or [])
+        if left_out and self.window.settings["talio_on"]:
+            text += ("\n\nTalio asked for things this computer does not allow, so they were left out or kept as they "
+                     "were: %s. Streams on this network: allow them in Settings › Zone control; music folders: add "
+                     "a song from that folder to a playlist here first." % "; ".join(left_out[:4]))
+        return text
+
+    def _describe(self):
         s = self.window.settings
         if not s["talio_on"]:
             return "Off"

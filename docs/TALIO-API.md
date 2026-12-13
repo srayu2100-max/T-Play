@@ -244,3 +244,52 @@ The `status` now says why a part failed, so a venue can be diagnosed from Talio:
 `status.backup.error` (why the live stream could not be read or recorded; empty when fine), `status.awake`
 (`{"on", "error"}`: keeping the computer awake) and `status.download_error` (the last failed download). The same
 reasons are written once each to `t-play.log`.
+
+## Changes in the security fixes (after 0.5.4)
+
+Nothing here changes the request or the answer format. Every old Talio keeps working; a few values T-Play used to
+accept are now refused, and one optional field tells Talio what was left out.
+
+### Which sources T-Play accepts from Talio (`config` and commands)
+
+One check (`tplay/sources.py`) is used for everything that can make the zone play something: `config.playlists[*][*].source`,
+`config.schedule[*].source` (kinds `stream` and `folder`), `config.announcements[*].source`, `config.fallback_folder`,
+`config.stream_low_links`, and the commands `play_stream` and `announce` (when `value` is a file or link, not a name).
+
+* **Links:** only `http`, `https`, `udp` and `rtp`. A link to an address on the zone's own network (`10.x`, `192.168.x`,
+  `127.x`, `169.254.x`, `localhost`, …) is refused, unless the owner allowed it on that computer (Settings → Zone
+  control) or the very same link is already set up on that computer.
+* **Files and folders:** only inside a folder the computer already uses for music (a playlist's folder, the fallback
+  folder, the folder of an announcement). Talio cannot name a new folder; the owner chooses it once on the computer.
+  Paths with `..`, `\\host\share`, `//host/share`, `\\?\…`, `file:` and `tplay-backup:` are always refused.
+* A source that is **already in the zone's own settings** (set up there by hand) stays valid when Talio sends it back
+  unchanged, so editing a playlist in Talio never drops what was added on the computer.
+* A **name** (a saved playlist, an announcement's name or id) is not a source and is not checked.
+* Out-of-range numbers (`volume`, `max_volume`, `crossfade_s`, … see §3) were already dropped in `config`; they are
+  now also dropped in files the owner imports.
+
+A refused item in `config` is left out and the rest is applied. A refused `play_stream` or `announce` command comes
+back with `"ok": false` and the reason in `error`.
+
+### Optional `config_warning` in `results`
+
+When part of `config` was left out for this reason, the next sync's `results` has one entry
+`{"id": "config", "ok": true, "error": "", "config_warning": "Left out: song \\\\h\\s\\a.mp3 (network shares are not allowed); …"}`
+(at most 1,000 characters). Talio may show it next to the zone. Old Talio functions ignore the extra field.
+
+### `status.blocked`
+
+Every sync's `status` has `blocked`: a list of short texts about what Talio's last `config` asked for and the computer
+did not allow (also `[]`). A refused schedule item or announcement that already exists on the computer (same `id`) stays
+as it was; a playlist, schedule or announcement list that would end up empty because of refusals keeps what it had, so
+a refusal never turns into silence.
+
+### `set_plan` answers
+
+The answer to `set_plan` (the zone's plan) has an extra `refused` list when items were left out for the same reason.
+
+### Zone control between T-Play computers (not Talio)
+
+Changed in the same release and **not backward compatible with 0.5.4 or older computers on the same network**: the
+network key no longer travels, requests are signed. See `docs/ZONE-CONTROL.md`. A venue with mixed versions must update
+all its computers (they update themselves).

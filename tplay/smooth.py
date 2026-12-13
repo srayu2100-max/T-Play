@@ -18,7 +18,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from .net import stream_connection
+from .net import redirect_target, stream_connection
 
 USER_AGENT = "T-Play smooth stream"
 MAX_META_INTERVAL = 65536
@@ -103,7 +103,7 @@ class Feed:
             response = conn.getresponse()
             if response.status in (301, 302, 303, 307, 308) and response.getheader("location") and hops < 5:
                 conn.close()
-                return self.read_once(response.getheader("location"), hops + 1)
+                return self.read_once(redirect_target(url, response.getheader("location")), hops + 1)
             if response.status != 200:
                 raise OSError("stream answered %d" % response.status)
             mime = (response.getheader("content-type") or "audio/mpeg").split(";")[0].strip().lower()
@@ -195,7 +195,8 @@ class SmoothServer:
             feed = self.feeds.get(link)
             if feed is None or feed.stop.is_set():
                 feed = self.feeds[link] = Feed(link, seconds)
-                self.ids[secrets.token_hex(8)] = link
+                if link not in self.ids.values():          # one id per station, however often its feed is remade
+                    self.ids[secrets.token_hex(8)] = link
             feed.keep_s, feed.last_used = seconds, time.time()
             return feed
 
@@ -219,7 +220,8 @@ class SmoothServer:
         link = self.ids[parts[1]]
         seconds = max(5, min(300, int(parts[2]) if parts[2].isdigit() else 20))
         feed = self.feed(link, seconds)
-        feed.listeners += 1
+        with feed.cond:
+            feed.listeners += 1                   # under the lock: the idle check reads it on another thread
         try:
             # Fill the buffer first (only when the station has just been opened), then start `seconds` behind live.
             with feed.cond:
@@ -258,5 +260,6 @@ class SmoothServer:
                     return                                # the player stopped or moved on
                 pos += len(chunk)
         finally:
-            feed.listeners -= 1
+            with feed.cond:
+                feed.listeners -= 1
             feed.last_used = time.time()

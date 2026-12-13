@@ -74,13 +74,14 @@ PAGE = r"""<!DOCTYPE html>
 </div>
 <script>
 (function () {
-  var pin = "";
-  try { pin = localStorage.getItem("tplay-pin") || ""; } catch (e) {}
+  // The PIN is typed once and exchanged for a session token (valid for a shift); only the token is kept and sent.
+  var token = "";
+  try { token = localStorage.getItem("tplay-session") || ""; localStorage.removeItem("tplay-pin"); } catch (e) {}
   var role = "", status = null, dragging = false;
   var $ = function (id) { return document.getElementById(id); };
 
   function call(path, body) {
-    return fetch(path, {method: body ? "POST" : "GET", headers: {"X-TPlay-PIN": pin, "Content-Type": "application/json"},
+    return fetch(path, {method: body ? "POST" : "GET", headers: {"X-TPlay-Session": token, "Content-Type": "application/json"},
                         body: body ? JSON.stringify(body) : undefined})
       .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || r.status); return d; }); });
   }
@@ -113,11 +114,11 @@ PAGE = r"""<!DOCTYPE html>
     } else { music.classList.add("hidden"); }
   }
   function refresh() {
-    if (!pin) return;
+    if (!token) return;
     call("/remote/status").then(function (s) {
       $("login").classList.add("hidden"); $("main").classList.remove("hidden"); $("error").textContent = ""; show(s);
     }).catch(function (e) {
-      if (String(e.message).indexOf("PIN") >= 0) { logout(String(e.message)); } else { $("error").textContent = "Not connected: " + e.message; }
+      if (String(e.message).indexOf("PIN") >= 0) { logout("Please enter the PIN again."); } else { $("error").textContent = "Not connected: " + e.message; }
     });
   }
   function act(action, value) {
@@ -125,11 +126,17 @@ PAGE = r"""<!DOCTYPE html>
       .catch(function (e) { $("error").textContent = e.message; });
   }
   function logout(message) {
-    pin = ""; try { localStorage.removeItem("tplay-pin"); } catch (e) {}
+    token = ""; try { localStorage.removeItem("tplay-session"); } catch (e) {}
     $("main").classList.add("hidden"); $("login").classList.remove("hidden");
     $("loginError").textContent = message || "";
   }
-  $("go").onclick = function () { pin = $("pin").value.trim(); try { localStorage.setItem("tplay-pin", pin); } catch (e) {} refresh(); };
+  $("go").onclick = function () {
+    var pin = $("pin").value.trim(); $("pin").value = "";
+    fetch("/remote/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({pin: pin})})
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || r.status); return d; }); })
+      .then(function (d) { token = d.token; role = d.role || role; try { localStorage.setItem("tplay-session", token); } catch (e) {} $("loginError").textContent = ""; refresh(); })
+      .catch(function (e) { $("loginError").textContent = e.message; });
+  };
   $("pin").onkeydown = function (e) { if (e.key === "Enter") $("go").onclick(); };
   $("prev").onclick = function () { act("previous"); };
   $("next").onclick = function () { act("next"); };

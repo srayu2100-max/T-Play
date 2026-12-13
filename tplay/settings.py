@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import sys
 
 DEFAULTS = {
@@ -59,6 +60,8 @@ DEFAULTS = {
     "daily_report_time": "09:00",
     "daily_report_last": "",      # date the daily message last went out (YYYY-MM-DD)
     "remote_on": False,           # phone remote: a web page on the local network
+    "control_bind": "",           # the network card address zone control and the phone remote listen on ("" = every card)
+    "zone_id": "",                # this zone's own id for signed zone-control requests (made once; never exported)
     "staff_pin": "",              # staff: play/pause, next, volume (within the limit)
     "manager_pin": "",            # manager: everything, including music and the schedule switch
     "stream_backup_on": False,    # record live streams to play when the internet drops (licence must allow it)
@@ -79,8 +82,65 @@ DEFAULTS = {
     "talio_url": "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay",
     "talio_token": "",            # this zone's device token from Talio (never exported)
     "talio_config_version": "",   # the last settings version received from Talio
+    "allow_private_streams": False,   # Talio and controllers may start streams from this network's own addresses (see sources.py)
+    "update_blocked_version": "",     # a release this copy cannot install by itself (needs an administrator): not downloaded again
     "talio_join_code": "",        # the location's join code from Talio: joins that location at once, already approved
 }
+
+
+def private_dir(path):
+    """Make the folder (owner only on Linux and macOS: the settings hold the network key, PINs and tokens)."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+                os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
+def open_private(path, mode="w", **kwargs):
+    """Open path for writing, created readable by its owner only (0600) on Linux and macOS."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    handle = os.open(path, flags, 0o600)
+    try:
+        if os.name != "nt":
+            os.fchmod(handle, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(handle, mode, **kwargs)
+
+
+def harden_file(path):
+    """Take away what other users of this computer may do with a file of ours (Linux, macOS)."""
+    if os.name != "nt":
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+                os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def harden(directory):
+    """Fix the permissions of what an older T-Play left readable by every user of this computer (Linux, macOS)."""
+    if os.name == "nt" or not os.path.isdir(directory):
+        return
+    private_dir(directory)
+    for folder in (os.path.join(directory, "backups"), os.path.join(directory, "stream-backup")):
+        if os.path.isdir(folder):
+            private_dir(folder)
+    candidates = [os.path.join(directory, "settings.json"), os.path.join(directory, "settings.bak.json"),
+                  os.path.join(directory, "stream-backup", "key")]
+    try:
+        candidates += [os.path.join(directory, "backups", n) for n in os.listdir(os.path.join(directory, "backups"))]
+    except OSError:
+        pass
+    for path in candidates:
+        try:
+            if os.path.isfile(path) and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+                os.chmod(path, 0o600)
+        except OSError:
+            pass
 
 
 def config_dir():
@@ -101,7 +161,14 @@ PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "an
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
-                "talio_join_code", "volume_before_closed")
+                "talio_join_code", "volume_before_closed", "staff_pin", "manager_pin", "update_blocked_version", "zone_id")
+# A settings file is passed around between venues, so a crafted one must not be able to point this computer at
+# another Talio (the device token would follow), switch on remote control with a key or PIN it knows, or send mail
+# (and the saved password) to another server. These are taken from a file only when the owner agrees to each group
+# in the import dialog (default: no), and a new Talio address starts with a new device key.
+NEVER_IMPORTED = ("talio_url", "talio_on", "control_on", "control_bind", "network_key", "remote_on", "staff_pin",
+                  "manager_pin", "allow_private_streams", "start_at_login", "email_provider", "smtp_host", "smtp_port",
+                  "smtp_security", "smtp_user", "smtp_from")
 
 
 def accepts(key, value):
@@ -150,6 +217,7 @@ class Settings:
         self.spare = os.path.join(self.directory, "settings.bak.json")
         self.data = dict(DEFAULTS)
         self.load_result = ""
+        harden(self.directory)
         self.load()
 
     def load(self):
@@ -190,7 +258,7 @@ class Settings:
             applog.write("settings could not be read: " + "; ".join(problems), self.directory)
 
     def save(self):
-        os.makedirs(self.directory, exist_ok=True)
+        private_dir(self.directory)
         text = json.dumps(self.data, indent=2)
         error = self._write(self.path, text)
         if error is None:
@@ -199,7 +267,7 @@ class Settings:
         from . import applog
         applog.write("settings.json could not be replaced (%s); written in place" % error, self.directory)
         try:                                     # last resort: write straight into the file
-            with open(self.path, "w", encoding="utf-8") as f:
+            with open_private(self.path, "w", encoding="utf-8") as f:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())
@@ -214,7 +282,7 @@ class Settings:
         import time
         tmp = path + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
+            with open_private(tmp, "w", encoding="utf-8") as f:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())          # on the disk before it replaces the old file (power cuts)
@@ -242,8 +310,11 @@ class Settings:
 
     def update(self, values, keys=None):
         """Take the values that fit (only keys, if given). Returns the keys taken."""
+        from .talio import RANGES
         taken = []
         for key, value in (values or {}).items():
+            if key in RANGES and accepts(key, value) and not RANGES[key][0] <= value <= RANGES[key][1]:
+                continue                  # volume 900, a crossfade of a day, ...: never stored (accepts() checked the kind)
             if (keys is None or key in keys) and accepts(key, value):
                 self.data[key] = clean_plan_value(key, value)
                 taken.append(key)
