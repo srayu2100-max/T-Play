@@ -83,6 +83,13 @@ def mac_pin_window(widget):
     if sys.platform != "darwin":
         return False
     try:
+        # winId() is a real NSView only on the native Cocoa plugin; with offscreen/minimal (tests, headless) it is a
+        # made-up number and sending messages to it crashes the process, which no except can catch.
+        if QtGui.QGuiApplication.platformName() != "cocoa":
+            return False
+    except Exception:
+        return False
+    try:
         import ctypes
         import ctypes.util
         objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))

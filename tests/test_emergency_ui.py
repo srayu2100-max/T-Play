@@ -562,3 +562,13 @@ def test_the_window_cannot_be_quit_while_an_alert_is_active(qapp, tmp_path):
         assert win.emergency.active()
     finally:
         done(win)
+
+
+def test_mac_pin_window_touches_nothing_unless_qt_runs_on_cocoa(qapp, monkeypatch):
+    """On macOS CI (Qt offscreen) winId() is not an NSView: sending it Objective-C messages crashed the whole test run."""
+    monkeypatch.setattr(ui.sys, "platform", "darwin")
+    widget = QtWidgets.QWidget()
+    monkeypatch.setattr(QtGui.QGuiApplication, "platformName", staticmethod(lambda: "offscreen"))
+    import ctypes
+    monkeypatch.setattr(ctypes.cdll, "LoadLibrary", lambda *a: (_ for _ in ()).throw(AssertionError("must not load objc")))
+    assert ui.mac_pin_window(widget) is False
