@@ -85,6 +85,8 @@ def done(*windows):
         win.emergency.presenter.release()
         win.quitting = True
         win.talio.timer.stop()
+        if getattr(win.talio, "channel", None) is not None:
+            win.talio.channel.stop()
         if win.control:
             win.control.close()
         win.close()

@@ -255,6 +255,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.restart_control()
         from .talio import Connection
         self.talio = Connection(self)
+        self.emergency.raised.connect(self.talio.emergency_raise)
+        self.emergency.clear_raised.connect(self.talio.emergency_raise_clear)
         self.talio.restart()
         self.announce_checked = self.clock()           # announcements due after this moment play
         from .noise import NoiseFollower

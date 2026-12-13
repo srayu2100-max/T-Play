@@ -1308,6 +1308,10 @@ class EmergencyController(QtCore.QObject):
         self.downloading.discard(kind)
         if error:
             self.log("emergency: the %s recording could not be used (%s); the chime stays" % (kind, error))
+            left = list(getattr(self.window, "talio_refused", None) or [])
+            note = "emergency %s recording: %s" % (kind, error[:120])
+            if note not in left:
+                self.window.talio_refused = (left + [note])[:20]      # reported to Talio as status.blocked
             self.changed.emit()
             return
         sounds = dict(self.settings["emergency_sounds"] or {})
