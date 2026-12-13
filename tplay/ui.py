@@ -204,6 +204,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_timer.start(15000)
         # Zone control from other T-Play computers (off until turned on in Settings).
         self.control = None
+        self.talio_refused = []         # sources Talio's last settings asked for that this computer does not allow
         self.volume_before_mute = None
         self.announce_timer = QtCore.QTimer(self)
         self.announce_timer.timeout.connect(self.announce)
@@ -1420,13 +1421,20 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.play_announcement(items[-1])
 
-    def find_announcement(self, value):
-        """An announcement by id or name, or a sound file / link given directly."""
+    def source_policy(self):
+        """What Talio and network controllers may make this computer play (see sources.py)."""
+        from .sources import SourcePolicy
+        return SourcePolicy.for_settings(self.settings)
+
+    def find_announcement(self, value, remote=False):
+        """An announcement by id or name, or a sound file / link given directly (from a remote origin only when
+        sources.SourcePolicy allows it)."""
         for item in sc.clean_announcements(self.settings["announcements"]):
             if value in (item["id"], item["name"], str(item["id"])):
                 return item
         if isinstance(value, str) and value.strip():
-            return {"name": os.path.basename(value.strip()) or value.strip(), "source": value.strip()}
+            source = self.source_policy().check(value, "announcement") if remote else value.strip()
+            return {"name": os.path.basename(source) or source, "source": source}
         raise ValueError("No announcement called %s." % value)
 
     def play_announcement(self, item):
@@ -1587,8 +1595,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_backup_piece(self, source):
         from . import streambackup
+        from .sources import inside
+        path = streambackup.path_of(source)
+        if not path.endswith(streambackup.SUFFIX) or not inside(path, self.backup_folder()):
+            return None                 # only this computer's own recordings, never any other file
         try:
-            with open(streambackup.path_of(source), "rb") as f:
+            with open(path, "rb") as f:
                 data = f.read()
         except OSError:
             return None
@@ -2289,16 +2301,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 raise ValueError("No playlist called %s here." % value)
             self.load_playlist(str(value), show=False)
         elif action == "play_stream":
-            link = str(value or "")
+            link = str(value or "").strip()
             if "://" not in link:
                 raise ValueError("Not a stream link.")
+            link = self.source_policy().check(link, "stream link")
             self.note_manual()
             name = next((n for u, n in self.control_status()["streams"] if u == link), "")
             self.retry_timer.stop()
             self.queue, self.current, self.on_fallback = [Track(link, name)], 0, False
             self.play_index(0)
         elif action == "announce":
-            self.play_announcement(self.find_announcement(value))
+            self.play_announcement(self.find_announcement(value, remote=True))
         elif action == "shuffle":
             self.set_shuffle(bool(value))
         elif action == "repeat":
@@ -2315,12 +2328,18 @@ class MainWindow(QtWidgets.QMainWindow):
         elif action == "set_plan":
             if not isinstance(value, dict):
                 raise ValueError("No schedule sent.")
+            from .sources import filter_config
+            value, refused = filter_config({k: v for k, v in value.items() if k in PLAN_KEYS}, self.source_policy())
             taken = self.settings.update(value, PLAN_KEYS)
             if not taken:
-                raise ValueError("Nothing in that schedule could be used.")
+                raise ValueError("Nothing in that schedule could be used.%s" % (
+                    " Left out: %s." % "; ".join(refused[:5]) if refused else ""))
             self.save_queue()
             self.reload_schedule()
-            return self.plan_data()
+            plan = self.plan_data()
+            if refused:
+                plan["refused"] = refused[:20]
+            return plan
         else:
             raise ValueError("Unknown command: %s" % action)
         return self.control_status()
@@ -2330,8 +2349,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def apply_talio_config(self, config, version):
         """Settings sent from the Talio web app: playlists, schedule, limits, … Only known settings are used."""
         from . import backup
-        from .talio import CONFIG_KEYS, clean_config
-        values = clean_config(config)
+        from .talio import CONFIG_KEYS, clean_config_report
+        values, refused = clean_config_report(config, self.source_policy())
+        self.talio_refused = refused[:20]       # reported back to Talio with the next sync
+        if refused:
+            from . import applog
+            applog.write("Settings from Talio: left out %d source(s) this computer does not allow: %s"
+                         % (len(refused), "; ".join(refused[:5])))
         if isinstance(values.get("playlists"), dict):        # keep only well-formed playlists
             values["playlists"] = {str(name): [t for t in tracks if isinstance(t, dict) and t.get("source")]
                                    for name, tracks in values["playlists"].items() if isinstance(tracks, list)}

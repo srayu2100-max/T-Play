@@ -79,6 +79,7 @@ DEFAULTS = {
     "talio_url": "https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay",
     "talio_token": "",            # this zone's device token from Talio (never exported)
     "talio_config_version": "",   # the last settings version received from Talio
+    "allow_private_streams": False,   # Talio and controllers may start streams from this network's own addresses (see sources.py)
     "talio_join_code": "",        # the location's join code from Talio: joins that location at once, already approved
 }
 
