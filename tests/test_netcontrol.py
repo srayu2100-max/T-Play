@@ -74,7 +74,7 @@ def test_server_needs_the_right_key(qapp):
     try:
         address = "127.0.0.1:%d" % server.port
         assert netcontrol.FIRST_PORT <= server.port <= netcontrol.LAST_PORT
-        assert in_background(lambda: netcontrol.request(address, "KEY-1")) == {"zone": "Lobby"}
+        assert in_background(lambda: netcontrol.request(address, "KEY-1"))["zone"] == "Lobby"
         assert in_background(lambda: netcontrol.command(address, "KEY-1", "volume", 40)) == {"ok": "volume"}
         assert calls == [("volume", 40)]
         with pytest.raises(PermissionError):

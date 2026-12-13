@@ -190,11 +190,31 @@ class SourcePolicy:
             return "not a valid link"
         if not host:
             return "no address in the link"
-        if "%" in host or not host.isascii() or "\\" in text:
+        if "%" in host or "\\" in text:
             return "the address is written in a way T-Play does not accept"    # %31%32%37.0.0.1 is 127.0.0.1 to Qt
+        try:
+            host = host.encode("idna").decode("ascii")             # a name in its own script: check what it really is
+        except UnicodeError:
+            return "the address is written in a way T-Play does not accept"
         if is_private_host(host) and not self.allow_private and text not in self.known:
             return "addresses on this computer's own network are not allowed"
         return ""
+
+    @staticmethod
+    def normalise(source):
+        """source with an internationalised host name written in punycode (what the player will look up)."""
+        if not isinstance(source, str):
+            return source
+        text = source.strip()
+        parts = urlparse(text) if _scheme(text) in ("http", "https") else None
+        try:
+            host = parts.hostname if parts else None
+            if not host or host.isascii():
+                return text
+            ascii_host = host.encode("idna").decode("ascii")
+        except (UnicodeError, ValueError):
+            return text
+        return text.replace(host, ascii_host, 1) if host in text else text.replace(host.upper(), ascii_host, 1)
 
     def ok(self, source):
         return not self.refusal(source)
@@ -204,7 +224,7 @@ class SourcePolicy:
         reason = self.refusal(source)
         if reason:
             raise SourceRefused("This %s is not allowed from a remote control: %s." % (what, reason))
-        return source.strip()
+        return self.normalise(source)
 
 
 def filter_config(values, policy, previous=None):
@@ -216,6 +236,12 @@ def filter_config(values, policy, previous=None):
     into silence.) What happened is in the list that is returned, so it can be shown."""
     out, refused = dict(values), []
     previous = previous or {}
+
+    def fix(item):
+        """item with its source in punycode form."""
+        if isinstance(item, dict) and isinstance(item.get("source"), str):
+            return dict(item, source=policy.normalise(item["source"]))
+        return item
 
     def keep(source, what):
         reason = policy.refusal(source)
@@ -231,7 +257,7 @@ def filter_config(values, policy, previous=None):
         lists = {}
         for name, tracks in out["playlists"].items():
             if isinstance(tracks, list):
-                lists[name] = [t for t in tracks if isinstance(t, dict) and t.get("source") and
+                lists[name] = [fix(t) for t in tracks if isinstance(t, dict) and t.get("source") and
                                keep(t.get("source"), "song")]
                 if not lists[name] and tracks and isinstance((previous.get("playlists") or {}).get(name), list):
                     lists[name] = previous["playlists"][name]
@@ -249,13 +275,13 @@ def filter_config(values, policy, previous=None):
                     items.append(old)
                     refused.append("%s %s: kept the one it had" % (what, item.get("name") or item.get("id")))
                 continue
-            items.append(item)
+            items.append(fix(item))
         if not items and out[key] and previous.get(key):
             items = list(previous[key])
             refused.append("every %s was refused: kept the ones it had" % what)
         out[key] = items
     if isinstance(out.get("queue"), list):
-        out["queue"] = [t for t in out["queue"] if isinstance(t, dict) and t.get("source") and
+        out["queue"] = [fix(t) for t in out["queue"] if isinstance(t, dict) and t.get("source") and
                         keep(t.get("source"), "song")]
     if "fallback_folder" in out and out["fallback_folder"] and not keep(out["fallback_folder"], "fallback folder"):
         del out["fallback_folder"]

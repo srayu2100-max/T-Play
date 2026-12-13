@@ -61,6 +61,7 @@ DEFAULTS = {
     "daily_report_last": "",      # date the daily message last went out (YYYY-MM-DD)
     "remote_on": False,           # phone remote: a web page on the local network
     "control_bind": "",           # the network card address zone control and the phone remote listen on ("" = every card)
+    "zone_id": "",                # this zone's own id for signed zone-control requests (made once; never exported)
     "staff_pin": "",              # staff: play/pause, next, volume (within the limit)
     "manager_pin": "",            # manager: everything, including music and the schedule switch
     "stream_backup_on": False,    # record live streams to play when the internet drops (licence must allow it)
@@ -160,7 +161,7 @@ PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "an
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
-                "talio_join_code", "volume_before_closed", "staff_pin", "manager_pin", "update_blocked_version")
+                "talio_join_code", "volume_before_closed", "staff_pin", "manager_pin", "update_blocked_version", "zone_id")
 # A settings file is passed around between venues, so a crafted one must not be able to point this computer at
 # another Talio (the device token would follow), switch on remote control with a key or PIN it knows, or send mail
 # (and the saved password) to another server. These are taken from a file only when the owner agrees to each group

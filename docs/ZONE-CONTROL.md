@@ -8,16 +8,20 @@
   Anyone on the network can send such a message, so an announcement **proves nothing**.
 * The **network key is never sent**. A controller asks a zone with `GET /status` or `POST /command` and adds
   `X-TPlay-Auth: ts=<unix seconds>;nonce=<24 hex>;sig=<hex>`, where
-  `sig = HMAC-SHA256(key, "TPlay2\n<METHOD>\n<path>\n<target>\n<ts>\n<nonce>\n<sha256(body)>")`.
-* `<target>` is the address the controller used (`10.0.0.5:47810`, the `Host` header). A player refuses a request whose
-  target is not its own port and, for a numeric address, not the address the connection came in on, so a signed
-  request copied to another zone gets `401`.
+  `sig = HMAC-SHA256(key, "TPlay3\n<METHOD>\n<path>\n<zone id>\n<ts>\n<nonce>\n<sha256(body)>")`.
+* `<zone id>` is the zone's own random id (made once, kept in its settings, never exported). The controller learns it
+  from the signed answer to its first `GET /status` (that one question is signed for no zone, `<zone id>` empty) and
+  signs every later request for it, so a request signed for zone A gets `401` on zone B. The signature does not contain
+  the address, so port forwarding, NAT, VPNs and DNS names all work. If a zone's id changes (a reset), the `401` makes
+  the controller ask `/status` again and retry once.
 * The player accepts a request once: the time must be within 5 minutes of its own clock, the nonce must be new
   (kept 10 minutes), and the signature must match. A copied or changed request gets `401`.
-* **Clocks:** if the signature is right but the time is off, the `401` says `clock differs by N minutes` and carries the
-  player's `time`. The controller then signs with that player's time (one more round trip) and the zone card/status bar
+* **Clocks:** if the signature is right but the time is off, the `401` says `clock differs by N minutes`, carries the
+  player's `time` and an `X-TPlay-Proof` over it. The controller believes it only with a correct proof for its own
+  nonce, and only up to one hour; a `401` without proof (anyone can send one) never changes anything. It then signs
+  with that player's time (one more round trip) and the zone card/status bar
   names the zone whose clock is wrong. A wrong key or a stranger gets no such hint.
-* The player's `200` answer carries `X-TPlay-Proof = HMAC-SHA256(key, "TPlay1-answer\n<nonce>\n<sha256(answer)>")`.
+* The player's `200` answer (and a clock `401`) carries `X-TPlay-Proof = HMAC-SHA256(key, "TPlay1-answer\n<nonce>\n<sha256(answer)>")`.
   The controller refuses an answer without a correct proof, so a computer that merely announced itself (and does not
   hold the key) is shown as "did not prove that it knows the network key" and gets nothing but a signed status request.
 * Not covered: the traffic itself is still plain HTTP (anyone on the network can read the status, and can forward a
@@ -31,9 +35,15 @@
 * The page asks for the PIN once (`POST /remote/login`, `{"pin":…}`) and gets a random session token (12 hours) that it
   sends as `X-TPlay-Session` afterwards. A session ends when its PIN is changed. The `X-TPlay-PIN` header still works
   for scripts, with the same limits.
-* Wrong PINs: 5 per minute per address (that address then waits). 20 per minute from all addresses together do not
-  lock anybody out: each further try waits its turn (one a second), and a warning is shown in T-Play's window and
-  written to the log. Phones that are already logged in keep working.
+* Wrong PINs: the PIN is compared first, so a right PIN from an address that is not locked is answered at once, even
+  during an attack. Only wrong tries are counted. 5 wrong tries in a minute lock that address for 1 minute, then
+  2, 4 ... up to 10 minutes for each further lock (a right PIN from a locked address is refused too). Above 20 wrong
+  tries a minute from all addresses together each wrong try is also delayed a second in its own thread (no queue, and
+  right PINs never wait), and a warning is shown in T-Play's window and written to the log.
+* Guessing cost: one address gets about 5 tries per 10 minutes once it has been locked a few times, i.e. under 1,000
+  tries a day. A 6-digit PIN (a million) therefore takes years from one address, 8 digits far longer; many
+  addresses speed it up and trigger the warning. A PIN is not a strong secret: use 8 digits and keep the remote off
+  untrusted networks.
 * `/remote/login` needs `Content-Type: application/json` (`415` otherwise, not counted) and, when the browser sends an
   `Origin`, it must be this page's own address (`403`), so another web page cannot make wrong tries from a visitor's phone.
 * New PINs need 6 digits.

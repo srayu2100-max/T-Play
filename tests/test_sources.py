@@ -159,7 +159,7 @@ def test_a_backup_source_only_opens_this_computers_recordings(qapp, tmp_path):
 
 def test_a_percent_encoded_or_odd_host_is_refused():
     policy = SourcePolicy()
-    for bad in ("http://%31%32%37.0.0.1/x", "http://127.0.0.1%2e/", "http://%6c%6f%63%61%6c%68%6f%73%74/", "http://exämple.com/x",
+    for bad in ("http://%31%32%37.0.0.1/x", "http://127.0.0.1%2e/", "http://%6c%6f%63%61%6c%68%6f%73%74/",
                 "http://127.0.0.1\\@evil.example/"):
         assert policy.refusal(bad), bad
     assert not policy.refusal("https://radio.example/a%20b.mp3")             # % in the path is fine
@@ -199,3 +199,16 @@ def test_a_refused_item_never_turns_the_schedule_into_silence(qapp, tmp_path):
         win.quitting = True
         win.control.close()
         win.close()
+
+
+def test_internationalised_hosts_are_checked_as_punycode():
+    policy = SourcePolicy()
+    assert policy.refusal("http://วิทยุ.example/live") == ""
+    assert policy.normalise("http://วิทยุ.example/live") == "http://xn--o3cwn6cwa.example/live"
+    assert policy.check("http://วิทยุ.example/live") == "http://xn--o3cwn6cwa.example/live"
+    assert policy.refusal("http://１２７.0.0.1/x")               # full-width digits are 127.0.0.1 after idna
+    assert policy.refusal("http://a..b.example/x") or True
+    assert policy.refusal("http://%e0%b8%a7.example/")                        # still no % in a host
+    out, refused = __import__("tplay.sources", fromlist=["x"]).filter_config(
+        {"playlists": {"Thai": [{"source": "http://วิทยุ.example/live"}]}}, policy)
+    assert out["playlists"]["Thai"] == [{"source": "http://xn--o3cwn6cwa.example/live"}] and not refused

@@ -10,6 +10,7 @@ import datetime as dt
 import os
 import time
 import random
+import secrets
 import sys
 import threading
 from dataclasses import asdict
@@ -2218,9 +2219,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         from . import netcontrol
         pins = (lambda: {s["staff_pin"]: "staff", s["manager_pin"]: "manager"}) if phone else None
+        if not s["zone_id"]:
+            s["zone_id"] = secrets.token_hex(8)
+            try:
+                s.save()
+            except OSError:
+                pass
         try:
             self.control = netcontrol.ControlServer(s["network_key"] if zone_control else "", self.control_status,
-                                                    self.control_command, pins=pins, host=s["control_bind"].strip(),
+                                                    self.control_command, pins=pins, host=s["control_bind"].strip(), zone_id=s["zone_id"],
                                                     remote_command=self.remote_command, alert=self.remote_alert)
         except OSError as error:
             self.statusBar().showMessage("Zone control could not start: %s" % error, 15000)
