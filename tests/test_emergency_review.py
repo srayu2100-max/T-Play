@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -282,8 +283,9 @@ def test_m1_an_old_lock_file_does_not_make_a_second_presenter(qapp, tmp_path):
         assert lobby.emergency.presenter.holding and len(lobby.emergency.presenter.screens) == 1
         lobby.emergency.presenter.refresh(force=True)
         assert os.path.exists(path)                                # and the holder's lock is still there
-        os.remove(path)                                            # but a lock file that was removed is taken again
-        assert lobby.emergency.presenter.refresh(force=True) and os.path.exists(path)
+        if sys.platform != "win32":                                # Windows cannot delete a file its holder has open, so nobody can remove a live lock there
+            os.remove(path)                                        # but a lock file that was removed is taken again
+            assert lobby.emergency.presenter.refresh(force=True) and os.path.exists(path)
     finally:
         done(lobby, spa)
 
@@ -578,6 +580,8 @@ def test_r2_l2_the_pin_bar_closes_by_itself_and_every_screen_waits_while_one_is_
         done(win)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the test removes the lock file the presenter holds open to imitate another process taking over; "
+                    "Windows refuses to delete an open file (WinError 32), so that situation cannot arise there")
 def test_r2_l3_a_presenter_that_lost_its_lock_stops_showing_and_does_not_delete_the_new_holders_file(qapp, tmp_path):
     lobby = make_zone(tmp_path, "Lobby")
     try:
@@ -598,6 +602,8 @@ def test_r2_l3_a_presenter_that_lost_its_lock_stops_showing_and_does_not_delete_
         done(lobby)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the test removes the lock file the presenter holds open to imitate another process taking over; "
+                    "Windows refuses to delete an open file (WinError 32), so that situation cannot arise there")
 def test_final_a_release_on_exit_does_not_delete_a_lock_file_that_is_not_ours(qapp, tmp_path):
     lobby = make_zone(tmp_path, "Lobby")
     try:
