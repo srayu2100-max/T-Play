@@ -710,7 +710,8 @@ class EmergencyController(QtCore.QObject):
         self.sound_errors = {}
         self.pin_prompt = None             # replaced in tests: pin_prompt(text) -> str or None
         self.lock = threading.Lock()
-        self.inputs = None                 # emergency_inputs.InputManager, made by the window
+        from .emergency_inputs import InputManager
+        self.inputs = InputManager(self)   # the network trigger (and the relay contacts)
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(HOUSEKEEPING_MS)
         self.timer.timeout.connect(self.housekeeping)

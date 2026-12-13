@@ -2256,11 +2256,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.announce_timer.stop()
         s = self.settings
         zone_control = bool(s["control_on"] and s["network_key"])
-        phone = bool(s["remote_on"] and (s["staff_pin"] or s["manager_pin"]))
-        if not (zone_control or phone):
+        phone = bool(s["remote_on"] and (s["staff_pin"] or s["manager_pin"] or s["emergency_pin"]))
+        http_input = self.emergency.inputs.has_http()          # a building system may start an emergency message by HTTP
+        if not (zone_control or phone or http_input):
+            self.emergency.inputs.restart()
             return
         from . import netcontrol
-        pins = (lambda: {s["staff_pin"]: "staff", s["manager_pin"]: "manager"}) if phone else None
+        pins = (lambda: {s["emergency_pin"]: "emergency", s["staff_pin"]: "staff", s["manager_pin"]: "manager"}) if phone else None
+        trigger = (self.emergency.inputs.trigger_verify, lambda i, a: self.emergency.inputs.handle_action(i, a, "http")) \
+            if http_input else None
         if not s["zone_id"]:
             s["zone_id"] = secrets.token_hex(8)
             try:
@@ -2270,10 +2274,14 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             self.control = netcontrol.ControlServer(s["network_key"] if zone_control else "", self.control_status,
                                                     self.control_command, pins=pins, host=s["control_bind"].strip(), zone_id=s["zone_id"],
-                                                    remote_command=self.remote_command, alert=self.remote_alert)
+                                                    remote_command=self.remote_command, alert=self.remote_alert,
+                                                    staff_extra=lambda: ("emergency_start",) if s["remote_staff_emergency"] else (),
+                                                    trigger=trigger)
         except OSError as error:
             self.statusBar().showMessage("Zone control could not start: %s" % error, 15000)
+            self.emergency.inputs.restart()
             return
+        self.emergency.inputs.restart()
         if zone_control:
             self.announce()
             self.announce_timer.start(5000)
@@ -2287,7 +2295,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def remote_command(self, action, value=None):
         """A command from the phone remote. A manager can only start what this zone already offers: a stream in
-        its streams list, an announcement set up here, a saved playlist - never a link or a file typed on a phone."""
+        its streams list, an announcement set up here, a saved playlist - never a link or a file typed on a phone.
+        An emergency message from a phone carries only a kind, a test flag, a scope and (manager only) a text."""
+        if action in ("emergency_start", "emergency_clear", "emergency_status"):
+            return self.remote_emergency(action, value)
         if action == "play_stream":
             if str(value) not in [url for url, _name in self.control_status()["streams"]]:
                 raise PermissionError("The phone remote can only start a stream this zone already lists.")
@@ -2297,6 +2308,28 @@ class MainWindow(QtWidgets.QMainWindow):
             if value not in known:
                 raise PermissionError("The phone remote can only play announcements set up on this computer.")
         return self.control_command(action, value)
+
+    def remote_emergency(self, action, value):
+        from . import emergency as em
+        value = dict(value) if isinstance(value, dict) else {}
+        role = str(value.pop("_role", "staff"))
+        if action == "emergency_status":
+            return self.emergency.status()
+        who = "Phone remote (%s)" % role
+        if action == "emergency_start":
+            kind = value.get("kind")
+            if kind not in em.KINDS:
+                raise ValueError("Choose a type of message.")
+            text = value.get("text") if role == "manager" and isinstance(value.get("text"), str) else ""
+            result = self.emergency.raise_alert(kind, text=text, test=value.get("test") is True, origin="phone", by=who,
+                                                scope="self" if value.get("scope") == "self" else "lan")
+            if not result["started"]:
+                raise ValueError({"test": "A test is not sent while a real alert is active.", "known": "That alert is already active.",
+                                  "ended": "That alert was already ended."}.get(result["reason"], "Not started: %s" % result["reason"]))
+            return self.emergency.status()
+        ids = value.get("ids") if isinstance(value.get("ids"), list) else None
+        self.emergency.clear_alerts(ids, by=who, false_alarm=value.get("false_alarm") is True)
+        return self.emergency.status()
 
     def remote_link(self):
         """The address phones open for the phone remote, or "" when it is off."""
@@ -2717,6 +2750,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.control:
             self.control.close()
             self.control = None
+        self.emergency.inputs.close()
         if self.tray:
             self.tray.hide()
         self.player.stop()
