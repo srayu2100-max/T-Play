@@ -153,10 +153,13 @@ PAGE = r"""<!DOCTYPE html>
       }
     } else { music.classList.add("hidden"); }
   }
-  var kind = "", holdTimer = 0, holdStart = 0, holdMs = 2000;
+  var kind = "", holdTimer = 0, holdStart = 0, holdMs = 2000, lastBanner = "";
   function line(parent, text, cls) { var p = document.createElement("p"); if (cls) p.className = cls; p.textContent = text; parent.appendChild(p); return p; }
   function showEmergency(s) {
     var b = s.emergency_banner || {}, box = $("banner");
+    var sig = role + JSON.stringify(b);
+    if (sig === lastBanner && !box.classList.contains("hidden")) return;     // an unchanged banner is not rebuilt: a hold in progress must survive the poll
+    lastBanner = sig;
     var canSend = !!s.can_send || role === "manager" || role === "emergency";
     $("emBtn").classList.toggle("hidden", !canSend || !!b.on);
     box.innerHTML = "";
@@ -179,8 +182,15 @@ PAGE = r"""<!DOCTYPE html>
     if (role === "manager" || role === "emergency") {
       var lab = document.createElement("label"); lab.className = "small"; var cb = document.createElement("input"); cb.type = "checkbox"; cb.id = "emFalse";
       lab.appendChild(cb); lab.appendChild(document.createTextNode(" This was a false alarm")); box.appendChild(lab);
-      var go = document.createElement("button"); go.textContent = "All clear"; go.style.cssText = "width:100%;margin-top:10px;background:#1B5E20;color:#fff;border:0";
-      go.onclick = function () { if (confirm("Give the All clear? The messages end and the music returns.")) act("emergency_clear", {false_alarm: cb.checked}); };
+      var go = document.createElement("button"); go.textContent = "Hold to give the All clear"; go.style.cssText = "width:100%;margin-top:10px;background:#1B5E20;color:#fff;border:0";
+      go.setAttribute("aria-label", "Hold for 2 seconds to give the All clear");
+      var clearTimer = 0, stop = function () { if (clearTimer) { clearTimeout(clearTimer); clearTimer = 0; go.textContent = "Hold to give the All clear"; } };
+      var begin = function () { if (clearTimer) return; go.textContent = "Keep holding\u2026";
+        clearTimer = setTimeout(function () { clearTimer = 0; go.textContent = "Hold to give the All clear"; lastBanner = ""; act("emergency_clear", {false_alarm: cb.checked}); }, holdMs); };
+      go.addEventListener("pointerdown", function (e) { e.preventDefault(); begin(); });
+      ["pointerup", "pointerleave", "pointercancel", "blur"].forEach(function (n) { go.addEventListener(n, stop); });
+      go.addEventListener("keydown", function (e) { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); begin(); } });
+      go.addEventListener("keyup", function (e) { if (e.key === " " || e.key === "Enter") stop(); });
       box.appendChild(go);
     }
   }

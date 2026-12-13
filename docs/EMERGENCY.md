@@ -118,6 +118,11 @@ trigger("192.168.1.20:47812", "in1", "KEY-SHOWN-ONCE", "heartbeat")      # a hea
 `fault: no signal for N min` when the system goes quiet. Limits: 10 accepted actions per minute per input; 5 wrong
 signatures per minute from one address lock that address for a minute.
 
+Use a different key on every computer: the signature covers the input, action, time and a one-use number, but not which
+computer it is for, so one key copied to two computers lets a captured message be replayed to the other within 5 minutes.
+If two zones run on one computer, give only one of them a UDP input: both would open the same UDP port, and the second
+shows a fault.
+
 A system that can only send a fixed header may use a "plain" key (`Authorization: Bearer <key>`); it can start and test
 but **never clear**, and plain keys are refused over UDP. Prefer signed.
 

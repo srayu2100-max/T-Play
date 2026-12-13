@@ -32,6 +32,7 @@ LINES = ("cts", "dsr", "dcd", "ri")
 MAX_SKEW_S = 300                      # the same window as zone control
 FAILS_PER_ADDRESS = 5                 # wrong signatures per minute from one address: then it is locked for a minute
 LOCK_S = 60
+UDP_CHECKS_PER_SECOND = 50            # UDP source addresses can be forged: no lock per address, only this cap on all datagrams
 ACCEPTED_PER_MINUTE = 10              # accepted actions per input per minute
 MAX_DATAGRAM = 1024
 ORIGIN_OF = {"udp": "udp", "http": "lan_trigger", "serial": "contact", "gpio": "contact"}
@@ -69,7 +70,9 @@ class TriggerGate:
         self.locked = {}             # address -> end of its lock
         self.accepted = {}           # input id -> [times]
 
-    def fail(self, ip, now):
+    def fail(self, ip, now, udp=False):
+        if udp:
+            return                   # a forged source address must never lock the real sender out
         with self.lock:
             recent = [t for t in self.failures.get(ip, []) if now - t < 60] + [now]
             self.failures[ip] = recent
@@ -80,11 +83,17 @@ class TriggerGate:
                 for gone in [a for a, ts in self.failures.items() if not any(now - t < 60 for t in ts)]:
                     del self.failures[gone]
 
-    def verify(self, ip, data, bearer=""):
-        """(http status, text, input id, action). 200 only for a genuine, fresh, allowed trigger."""
+    def verify(self, ip, data, bearer="", udp=False):
+        """(http status, text, input id, action). 200 only for a genuine, fresh, allowed trigger. A UDP datagram is
+        never locked out by address (the address may be forged); only the whole UDP port is capped per second."""
         now = self.clock()
         with self.lock:
-            if self.locked.get(ip, 0) > now:
+            if udp:
+                self.udp_times = [t for t in getattr(self, "udp_times", []) if now - t < 1.0]
+                if len(self.udp_times) >= UDP_CHECKS_PER_SECOND:
+                    return 429, "Too many datagrams.", "", ""
+                self.udp_times.append(now)
+            elif self.locked.get(ip, 0) > now:
                 return 429, "Too many wrong signatures from this address: wait a minute.", "", ""
         if not isinstance(data, dict):
             return 400, "Send a JSON object.", "", ""
@@ -94,17 +103,17 @@ class TriggerGate:
         entry = (self.keys() or {}).get(input_id)
         key = entry.get("key") if isinstance(entry, dict) else ""
         if not key:
-            self.fail(ip, now)                                      # an unknown input looks like a wrong signature
+            self.fail(ip, now, udp)                                      # an unknown input looks like a wrong signature
             return 401, "Not accepted.", "", ""
         if "sig" in data:
             ts, nonce, sig = data.get("ts"), data.get("nonce"), data.get("sig")
             if isinstance(ts, bool) or not isinstance(ts, int) or not isinstance(nonce, str) or \
                     not re.fullmatch(r"[0-9a-fA-F]{16,48}", nonce) or not isinstance(sig, str):
-                self.fail(ip, now)
+                self.fail(ip, now, udp)
                 return 401, "Not accepted.", "", ""
             expected = trigger_signature(key, input_id, action, ts, nonce)
             if not hmac.compare_digest(sig.lower().encode(), expected.encode()):
-                self.fail(ip, now)
+                self.fail(ip, now, udp)
                 return 401, "Not accepted.", "", ""
             if abs(now - ts) > MAX_SKEW_S:                          # a right signature, but old or from a wrong clock
                 return 401, "The time is more than 5 minutes from this computer's clock.", "", ""
@@ -115,10 +124,10 @@ class TriggerGate:
                     return 401, "This request was already used.", "", ""
                 self.seen[(input_id, nonce)] = now
         else:
-            # Plain mode: a fixed key in the Authorization header, for devices that cannot sign. Never "clear".
-            if not entry.get("plain") or not bearer.startswith("Bearer ") or \
+            # Plain mode: a fixed key in the Authorization header, for devices that cannot sign. Never "clear". Not over UDP.
+            if udp or not entry.get("plain") or not bearer.startswith("Bearer ") or \
                     not hmac.compare_digest(bearer[7:].strip().encode(), key.encode()):
-                self.fail(ip, now)
+                self.fail(ip, now, udp)
                 return 401, "Not accepted.", "", ""
             if action == "clear":
                 return 403, "A plain key can start an alert but never end one.", "", ""
@@ -159,7 +168,7 @@ class UdpListener:
                 body = json.loads(data.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 continue
-            code, _text, input_id, action = self.gate.verify(address[0], body, "")
+            code, _text, input_id, action = self.gate.verify(address[0], body, "", udp=True)
             if code == 200:
                 self.on_event(input_id, action, "udp")
 
@@ -336,18 +345,35 @@ class SerialReader:
             raise FileNotFoundError("device not found")        # unplugged while open
         return bool(struct_value(raw) & self._bits())
 
-    # Windows
-    def _open_windows(self):
+    # Windows (ctypes with declared argument types: a HANDLE is a pointer, not a 32-bit int)
+    @staticmethod
+    def _kernel():
         import ctypes
         from ctypes import wintypes
-        kernel = ctypes.windll.kernel32
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                       wintypes.DWORD, wintypes.HANDLE]
         kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.EscapeCommFunction.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.EscapeCommFunction.restype = wintypes.BOOL
+        kernel.GetCommModemStatus.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetCommModemStatus.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        return kernel
+
+    def _open_windows(self):
+        import ctypes
+        kernel = self._kernel()
         name = self.device if self.device.startswith("\\\\.\\") else "\\\\.\\" + self.device
         handle = kernel.CreateFileW(name, 0xC0000000, 0, None, 3, 0, None)       # GENERIC_READ|WRITE, OPEN_EXISTING
-        if handle in (None, wintypes.HANDLE(-1).value, -1):
-            code = ctypes.GetLastError()
+        invalid = ctypes.c_void_p(-1).value
+        if handle is None or handle == invalid:
+            code = ctypes.get_last_error()
             if code in (2, 3):
                 raise FileNotFoundError("device not found")
+            if code == 5:
+                raise PermissionError("no permission to use %s (or another program has it open)" % self.device)
             raise OSError("cannot open %s (Windows error %d)" % (self.device, code))
         if not kernel.EscapeCommFunction(handle, 5):                              # SETDTR
             kernel.CloseHandle(handle)
@@ -358,7 +384,7 @@ class SerialReader:
         import ctypes
         from ctypes import wintypes
         status = wintypes.DWORD(0)
-        if not ctypes.windll.kernel32.GetCommModemStatus(self.handle, ctypes.byref(status)):
+        if not self._kernel().GetCommModemStatus(self.handle, ctypes.byref(status)):
             self.close()
             raise FileNotFoundError("device not found")
         mask = {"cts": 0x10, "dsr": 0x20, "ri": 0x40, "dcd": 0x80}[self.line]     # MS_CTS_ON, DSR, RING, RLSD
@@ -370,8 +396,7 @@ class SerialReader:
             return
         try:
             if sys.platform == "win32":
-                import ctypes
-                ctypes.windll.kernel32.CloseHandle(handle)
+                self._kernel().CloseHandle(handle)
             else:
                 os.close(handle)
         except Exception:
@@ -725,7 +750,7 @@ class InputManager(QtCore.QObject):
             scope = "self" if action == "test" else cfg["scope"]
             result = c.raise_alert(cfg["kind"], text=cfg["text"], test=test, origin=ORIGIN_OF[cfg["type"]], by=by[:80], scope=scope)
             if result.get("started"):
-                c.raised_by[input_id] = result["id"]
+                c.state.note_input(input_id, result["id"])
             return result["id"] if result.get("started") else ""
         except (ValueError, PermissionError) as error:
             state.set_state("fault", str(error))

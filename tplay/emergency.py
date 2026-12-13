@@ -241,6 +241,7 @@ class EmergencyState:
         self.memory = {}             # id -> [time, "cleared" | "ended_here" | "replaced"]
         self.counter = 0
         self.player = ""             # this zone's Talio player id (from Talio's answers)
+        self.inputs = {}             # input id -> id of the alert that input raised (kept over a restart)
         self.last_reason = ""        # why the last start() did not start the alert
         self.replaced = []           # the drills that the last start() ended because a real alert began
         self.lock = threading.RLock()
@@ -262,6 +263,7 @@ class EmergencyState:
             if isinstance(item, list) and len(item) == 2 and isinstance(item[0], (int, float)) and \
                     now - item[0] < REMEMBER_S and ID_RE.match(str(ident)) and item[1] in ("cleared", "ended_here", "replaced"):
                 self.memory[ident] = [item[0], item[1]]
+        saved_inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
         for item in data.get("active") or []:
             try:
                 alert = clean_alert(item["alert"])
@@ -277,9 +279,17 @@ class EmergencyState:
             self.counter += 1
             self.entries[alert["id"]] = {"alert": alert, "source": source, "since": item.get("since") or alert["at"],
                                          "since_ts": since_ts, "state": "received", "error": "", "n": self.counter}
+        self.inputs = {k: v for k, v in saved_inputs.items() if isinstance(k, str) and v in self.entries}
+
+    def note_input(self, input_id, ident):
+        """The alert an input raised: remembered, so a restart does not make a second one."""
+        with self.lock:
+            self.inputs[input_id] = ident
+            self.save()
 
     def save(self):
         data = {"v": STATE_VERSION, "player": self.player, "counter": self.counter, "memory": self.memory,
+                "inputs": {k: v for k, v in self.inputs.items() if v in self.entries},
                 "active": [{"alert": e["alert"], "source": e["source"], "since": e["since"], "since_ts": e["since_ts"]}
                            for e in self.entries.values()]}
         try:

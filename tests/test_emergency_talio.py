@@ -220,7 +220,7 @@ def test_the_loop_does_not_run_for_a_zone_that_is_not_approved_or_has_emergency_
         win.settings["emergency_on"] = False
         assert win.talio.channel_config() is None
         win.talio.ensure_channel()
-        time.sleep(0.3)
+        assert win.talio.channel.thread is None and not win.talio.channel.running()      # never started: decided at once
         assert not [c for c in fake.calls if c[0] == "wait"]
     finally:
         done(win)
@@ -290,7 +290,8 @@ def test_an_all_clear_and_end_here_are_acked_and_a_failed_call_is_kept(qapp, tmp
     win.emergency.allclear_s = 0.05
     try:
         win.emergency.start(alert(players=[PLAYER]), "talio")
-        win.emergency.clear_alerts(by="Anna", relay=False)
+        clear = {"id": "ea_8f3k2m9q4x7c1v5b", "at": em.now_iso(), "by": "Anna", "text": "", "false_alarm": False, "test": False}
+        win.talio.note_emergency(None, em_answer(seq=6, cleared=[clear]))          # Talio's own All clear
         assert pump(lambda: any(b["state"] == "cleared" for b in fake.routes("ack")))
         # Talio unreachable: the call stays queued, then goes when Talio is back
         sent = []
@@ -334,9 +335,8 @@ def test_nothing_is_sent_to_talio_when_talio_is_off(qapp, tmp_path):
     win = zone(tmp_path, fake, talio_on=False)
     try:
         win.emergency.raise_alert("fire", origin="app", scope="self")
-        time.sleep(0.3)
         QtWidgets.QApplication.processEvents()
-        assert fake.calls == [] and not win.talio.em_queue
+        assert not win.talio.em_queue and not win.talio.em_busy and fake.calls == []     # nothing was even queued
     finally:
         done(win)
         fake.close()

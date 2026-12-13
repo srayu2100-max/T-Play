@@ -2330,6 +2330,9 @@ class MainWindow(QtWidgets.QMainWindow):
                                   "ended": "That alert was already ended."}.get(result["reason"], "Not started: %s" % result["reason"]))
             return self.emergency.status()
         ids = value.get("ids") if isinstance(value.get("ids"), list) else None
+        problem = self.emergency.all_clear_problem()
+        if problem:
+            raise ValueError(problem)          # everything active came from Talio: only Talio (or End here on the computer) ends it
         self.emergency.clear_alerts(ids, by=who, false_alarm=value.get("false_alarm") is True)
         return self.emergency.status()
 

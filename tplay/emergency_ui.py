@@ -121,6 +121,7 @@ class HoldButton(QtWidgets.QAbstractButton):
         self.colour = colour
         self._start = None
         self._latched = False            # held once already: needs a release before it can be held again
+        self._by_key = False             # the hold is by keyboard: losing the focus then cancels it (a mouse hold is not cancelled by focus)
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(30)
         self._timer.timeout.connect(self.tick)
@@ -157,6 +158,7 @@ class HoldButton(QtWidgets.QAbstractButton):
     def release(self):
         self._start = None
         self._latched = False
+        self._by_key = False
         self._timer.stop()
         self.update()
 
@@ -187,6 +189,7 @@ class HoldButton(QtWidgets.QAbstractButton):
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
             if not event.isAutoRepeat():
+                self._by_key = True
                 self.begin()
             event.accept()
         else:
@@ -200,7 +203,8 @@ class HoldButton(QtWidgets.QAbstractButton):
             super().keyReleaseEvent(event)
 
     def focusOutEvent(self, event):
-        self.release()
+        if self._by_key:                       # a mouse or touch hold ends by release or by leaving the button, not by a focus change
+            self.release()
         super().focusOutEvent(event)
 
     def paintEvent(self, _event):
@@ -291,12 +295,24 @@ class IconShape(QtWidgets.QWidget):
             painter.drawPoint(QtCore.QPointF(centre.x(), box.top() + side * 0.76 + lift))
 
 
+class PinField(QtWidgets.QLineEdit):
+    cancelled = QtCore.Signal()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class EmergencyScreen(QtWidgets.QWidget):
     """One full-screen, frameless, always-on-top window on one monitor. It cannot be closed: not by the window's
     close button, Alt+F4, Escape, Cmd+W or Cmd+Q. The only control is "End here" (hold, then the PIN if there is one),
     which ends the message on this computer only."""
 
     end_requested = QtCore.Signal()
+    clear_requested = QtCore.Signal()
 
     def __init__(self, qscreen, end_hold_ms=END_HERE_S * 1000, clock=time.monotonic):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -322,6 +338,38 @@ class EmergencyScreen(QtWidgets.QWidget):
         self.end_button = HoldButton("End here on this computer", end_hold_ms, clock, colour="#3a3a3a", parent=self)
         self.end_button.setMinimumHeight(48)
         self.end_button.held.connect(self.end_requested)
+        self.clear_button = HoldButton("All clear for everyone", end_hold_ms, clock, colour="#1B5E20", parent=self)
+        self.clear_button.setMinimumHeight(48)
+        self.clear_button.held.connect(self.clear_requested)
+        self.clear_button.setVisible(False)
+        # the PIN is typed here, on the message itself: a separate dialog would open under this always-on-top window
+        self.pin_bar = QtWidgets.QWidget()
+        self.pin_prompt = self._text()
+        self.pin_field = PinField()
+        self.pin_field.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.pin_field.setAccessibleName("PIN")
+        self.pin_field.setMinimumHeight(40)
+        self.pin_field.setMaximumWidth(260)
+        self.pin_ok = QtWidgets.QPushButton("OK")
+        self.pin_cancel = QtWidgets.QPushButton("Cancel")
+        for button in (self.pin_ok, self.pin_cancel):
+            button.setMinimumHeight(40)
+        pin_row = QtWidgets.QHBoxLayout(self.pin_bar)
+        pin_row.setContentsMargins(0, 0, 0, 0)
+        pin_row.addStretch(1)
+        pin_row.addWidget(self.pin_prompt)
+        pin_row.addWidget(self.pin_field)
+        pin_row.addWidget(self.pin_ok)
+        pin_row.addWidget(self.pin_cancel)
+        pin_row.addStretch(1)
+        self.pin_bar.setVisible(False)
+        self.say_label = self._text(bold=True)
+        self.say_label.setVisible(False)
+        self.pin_callback = None
+        self.pin_field.returnPressed.connect(self.pin_done)
+        self.pin_ok.clicked.connect(self.pin_done)
+        self.pin_cancel.clicked.connect(self.pin_close)
+        self.pin_field.cancelled.connect(self.pin_close)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -336,9 +384,12 @@ class EmergencyScreen(QtWidgets.QWidget):
         bottom = QtWidgets.QHBoxLayout()
         bottom.setContentsMargins(24, 8, 24, 16)
         bottom.addWidget(self.footer, 1)
+        bottom.addWidget(self.clear_button, 0, Qt.AlignRight | Qt.AlignBottom)
         bottom.addWidget(self.end_button, 0, Qt.AlignRight | Qt.AlignBottom)
         layout.addWidget(self.top_band)
         layout.addLayout(centre, 1)
+        layout.addWidget(self.say_label)
+        layout.addWidget(self.pin_bar)
         layout.addLayout(bottom)
         layout.addWidget(self.bottom_band)
         self.timer = QtCore.QTimer(self)
@@ -423,6 +474,9 @@ class EmergencyScreen(QtWidgets.QWidget):
         self.more.hide()
         self.notice.hide()
         self.end_button.hide()
+        self.clear_button.hide()
+        self.pin_bar.hide()
+        self.say_label.hide()
         self.pulse_on = False
         self.timer.stop()
         self.apply_style()
@@ -440,6 +494,41 @@ class EmergencyScreen(QtWidgets.QWidget):
             parts.append("by %s" % alert["by"])
         self.info.setText(" · ".join(parts))
 
+    def ask_pin(self, prompt, callback):
+        """Show the PIN field on this window; callback(text or None) runs when OK or Cancel is pressed."""
+        self.pin_callback = callback
+        self.pin_prompt.setText(prompt)
+        self.pin_field.clear()
+        self.pin_bar.setVisible(True)
+        self.pin_field.setFocus()
+        self.activateWindow()              # once, now: so the keyboard goes to the field
+
+    def say(self, text):
+        """A line above the buttons (a wrong PIN, "give the All clear in Talio"), for a few seconds."""
+        self.say_label.setText(text)
+        self.say_label.setVisible(bool(text))
+        if text:
+            QtCore.QTimer.singleShot(8000, lambda: self.say_label.setVisible(False) if self.say_label.text() == text else None)
+
+    def pin_close(self):
+        callback, self.pin_callback = self.pin_callback, None
+        self.pin_field.clear()
+        self.pin_bar.setVisible(False)
+        if callback is not None:
+            callback(None)
+
+    def pin_done(self):
+        callback, self.pin_callback = self.pin_callback, None
+        text = self.pin_field.text()
+        self.pin_field.clear()
+        self.pin_bar.setVisible(False)
+        if callback is not None:
+            callback(text)
+
+    def busy(self):
+        """A hold or a PIN entry is going on: nothing may move the focus or restart it."""
+        return self.pin_bar.isVisibleTo(self) or self.end_button.holding() or self.clear_button.holding()
+
     def on_timer(self):
         self.beats += 1
         if self.mode == "alert":
@@ -447,9 +536,8 @@ class EmergencyScreen(QtWidgets.QWidget):
             self.apply_style()
             if self.beats % 4 == 0:
                 self.refresh_info()
-        if self.beats % 4 == 0 and self.isVisible():              # kept on top: other windows may have come up
-            self.raise_()
-            self.activateWindow()
+        if self.beats % 4 == 0 and self.isVisible() and not self.busy():     # kept on top: other windows may have come up
+            self.raise_()                         # raise only: taking the keyboard back moved the focus between monitors
 
     def place(self):
         """Put the window on its screen, full screen, on top."""
@@ -504,7 +592,7 @@ class Presenter(QtCore.QObject):
         private_dir(em.shared_folder(self.base))
         self.lock_path = os.path.join(em.shared_folder(self.base), "presenter.lock")
         self.lock = QtCore.QLockFile(self.lock_path)
-        self.lock.setStaleLockTime(10000)
+        self.lock.setStaleLockTime(0)         # a lock goes stale only when its process is gone, never by the clock (a clock jump made two presenters)
         self.holding = False
         self.screens = []                 # EmergencyScreen, one per monitor
         self.player = None
@@ -543,10 +631,10 @@ class Presenter(QtCore.QObject):
             return False
         if not self.try_lock(force):
             return False
-        try:
-            os.utime(self.lock_path)               # a lock that is alive is never old
-        except OSError:
-            pass
+        if not os.path.exists(self.lock_path):      # the file was removed under us: take the lock again (or give way)
+            self.holding = False
+            if not self.try_lock(True):
+                return False
         if union:
             self.present(union)
         else:
@@ -576,7 +664,8 @@ class Presenter(QtCore.QObject):
                     self.screens[index].place()
                 continue
             screen = EmergencyScreen(qscreen, self.controller.end_hold_s() * 1000)
-            screen.end_requested.connect(self.controller.request_end_here)
+            screen.end_requested.connect(lambda screen=screen: self.controller.screen_end_requested(screen))
+            screen.clear_requested.connect(lambda screen=screen: self.controller.screen_clear_requested(screen))
             self.screens.append(screen)
             screen.place()
 
@@ -591,7 +680,9 @@ class Presenter(QtCore.QObject):
         notice = self.controller.notice_for(top)
         for screen in self.screens:
             screen.end_button.set_hold_ms(self.controller.end_hold_s() * 1000)
+            screen.clear_button.set_hold_ms(self.controller.end_hold_s() * 1000)
             screen.show_alert(top, others, notice)
+            screen.clear_button.setVisible(any(a.get("source") != "talio" for a in union))
             if not screen.isVisible():
                 screen.place()
         self.start_audio(top["kind"], ("alert", top["id"]))
@@ -668,9 +759,15 @@ class Presenter(QtCore.QObject):
 # ---- asking for a PIN ------------------------------------------------------------------------------------------------------
 
 def ask_pin_dialog(parent, prompt):
-    """The PIN typed in, or None when cancelled."""
-    text, ok = QtWidgets.QInputDialog.getText(parent, "T-Play emergency", prompt, QtWidgets.QLineEdit.Password)
-    return text if ok else None
+    """The PIN typed in, or None when cancelled. Always on top (the emergency windows are), and a child of `parent`
+    (the window that asks). The full-screen message asks for its PIN on itself instead, see EmergencyScreen.ask_pin."""
+    dialog = QtWidgets.QInputDialog(parent)
+    dialog.setWindowTitle("T-Play emergency")
+    dialog.setLabelText(prompt)
+    dialog.setTextEchoMode(QtWidgets.QLineEdit.Password)
+    dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+    dialog.setWindowModality(Qt.ApplicationModal)
+    return dialog.textValue() if dialog.exec() else None
 
 
 # ---- the controller ----------------------------------------------------------------------------------------------------------
@@ -703,7 +800,7 @@ class EmergencyController(QtCore.QObject):
         self.relay_results = {}            # address -> {"ok", "error", "name"}
         self.peers = {}                    # address -> last emergency_status answer or {"error": ...}
         self.notices = {}                  # alert id -> a line for the screen
-        self.raised_by = {}                # input id -> alert id
+        self.raised_by = self.state.inputs   # input id -> alert id (kept in state.json)
         self.last_report = {"ok": 0, "failed": []}
         self.screen_count = 0
         self.downloading = set()
@@ -758,10 +855,10 @@ class EmergencyController(QtCore.QObject):
             return False
         return any(hmac.compare_digest(str(given).encode(), pin.encode()) for pin in self.pins())
 
-    def ask_pin(self, prompt):
+    def ask_pin(self, prompt, parent=None):
         if self.pin_prompt is not None:
             return self.pin_prompt(prompt)
-        return ask_pin_dialog(self.window, prompt)
+        return ask_pin_dialog(parent or self.window, prompt)
 
     def needs_send_pin(self):
         mode = self.settings["emergency_send_pin"]
@@ -822,7 +919,7 @@ class EmergencyController(QtCore.QObject):
         self.clearing = False
         if not self.held:
             self.held = True
-            self.was_playing = bool(w.active and w.player.is_playing())
+            self.was_playing = bool((w.active and w.player.is_playing()) or w.retry_timer.isActive() or w.on_fallback)
             w.retry_timer.stop()
             hold = getattr(w.player, "set_emergency_hold", None)
             if hold:
@@ -911,6 +1008,16 @@ class EmergencyController(QtCore.QObject):
             known = [a for a in known if a in scope]
         return [a for a in known if not (page and page.is_self(a))]
 
+    def kind_text(self, kind):
+        """The title and texts of a kind: the business's own (from Talio) where it set them, else the built-in ones."""
+        data = KINDS[kind]
+        own = self.settings["emergency_texts"]
+        own = own.get(kind) if isinstance(own, dict) and isinstance(own.get(kind), dict) else {}
+        result = {"title": str(own.get("title") or "").strip() or data["default_title"],
+                  "text": str(own.get("text") or "").strip() or data["default_text"],
+                  "text2": str(own.get("text2") or "").strip()}
+        return result
+
     def raise_alert(self, kind, title="", text="", test=False, origin="app", by="", scope="lan", text2=""):
         """Start an alert from this computer (button, phone remote, an input): here at once, then on the venue
         network, and Talio is told. Returns {"id", "started", "reason", "relaying"}."""
@@ -919,6 +1026,11 @@ class EmergencyController(QtCore.QObject):
         if kind not in KINDS:
             raise ValueError("Unknown kind of message.")
         by = by or "%s (%s)" % ("Emergency button" if origin == "app" else origin, computer_name())
+        defaults = self.kind_text(kind)
+        if not text and not title and not text2:           # nothing typed: the business's own wording, in its own languages
+            title, text, text2 = defaults["title"], defaults["text"], defaults["text2"]
+        elif not title:
+            title = defaults["title"]
         alert = em.make_alert(kind, title=title, text=text, text2=text2, test=test, origin=origin, by=by[:80],
                               business=self.settings["business_name"], source_zone=self.self_source_zone())
         ok, reason = self.start(alert, "local", relay=False)
@@ -954,25 +1066,120 @@ class EmergencyController(QtCore.QObject):
         threading.Thread(target=work, daemon=True).start()
 
     # -- ending
+    IN_TALIO = ("This alert came from Talio. Give the All clear in Talio, or use End here on this computer "
+                "(the message returns if Talio still lists it).")
+
     def clear_alerts(self, ids=None, by="", text="", false_alarm=False, relay=True, source_info=None):
-        """An All clear given here (or received): ends the alerts, shows ALL CLEAR, then the music may return."""
-        ids = list(ids) if ids else [a["id"] for a in self.state.active()]
+        """An All clear given here: ends the alerts that this computer or this network started, shows ALL CLEAR, then
+        the music may return. An alert from Talio is never ended this way (only Talio's own All clear ends it, or End
+        here on this computer): ending it everywhere would leave Talio listing an alert the building no longer shows.
+        Only what was really ended is relayed to the other computers, and only alerts raised here are told to Talio."""
+        pool = {a["id"]: a for a in self.state.active() if a["source"] != "talio"}
+        ids = [i for i in (ids if ids else list(pool)) if i in pool]
         if not ids:
             return []
+        sources = {i: pool[i]["source"] for i in ids}
         clear = {"v": 1, "ids": ids[:50], "at": em.now_iso(), "by": by[:80], "text": text or em.ALL_CLEAR["default_text"],
                  "false_alarm": bool(false_alarm), "test": all((self.state.get(i) or {}).get("test", False) for i in ids)}
         clear = em.clean_clear(clear)
         ended = self.apply_clear(clear)
+        done = [a["id"] for a in ended]
+        if not done:
+            return ended
         if relay and self.lan_ready():
-            self.relay_alert({}, self.targets("lan"), action="emergency_clear", value=clear)
-        if relay:
-            self.clear_raised.emit(dict(clear))
+            self.relay_alert({}, self.targets("lan"), action="emergency_clear", value=dict(clear, ids=done))
+        mine = [i for i in done if sources.get(i) == "local"]
+        if relay and mine:
+            self.clear_raised.emit(dict(clear, ids=mine))
         return ended
+
+    def all_clear_problem(self):
+        """"" when a person may give the All clear here, else why not (everything active came from Talio, or nothing is)."""
+        union = em.read_active(self.base_dir)
+        local = [a for a in union if a.get("source") != "talio"] + [a for a in self.state.active() if a["source"] != "talio"]
+        if local:
+            return ""
+        return self.IN_TALIO if (union or self.state.entries) else "There is no alert to clear."
+
+    def perform_all_clear(self, by, false_alarm=False):
+        """The All clear, once a person has held the button and given the PIN (where one is needed). Covers the alerts of
+        every zone on this computer that came from here or the network. Returns the ids ended on this zone."""
+        union = em.read_active(self.base_dir)
+        ids = []
+        for alert in union + [dict(a) for a in self.state.active()]:
+            if alert.get("source") != "talio" and alert["id"] not in ids:
+                ids.append(alert["id"])
+        own = [i for i in ids if self.state.has(i)]
+        others = [i for i in ids if i not in own]
+        ended = self.clear_alerts(own, by=by, false_alarm=false_alarm) if own else []
+        if others:
+            targets = self.targets("lan")
+            if targets:
+                clear = em.clean_clear({"v": 1, "ids": others[:50], "at": em.now_iso(), "by": by[:80],
+                                        "text": em.ALL_CLEAR["default_text"], "false_alarm": bool(false_alarm), "test": False})
+                self.relay_alert({}, targets, action="emergency_clear", value=clear)
+            for ident in others:                      # the other zones on this computer: End here for them, as a fall-back
+                em.write_marker(self.base_dir, "ended", ident, {"how": "allclear"})
+        return ended
+
+    def request_all_clear(self, by, false_alarm=False, parent=None):
+        """The panel's All clear, after its hold: the PIN by the rule for sending. Returns (done, text for the person)."""
+        problem = self.all_clear_problem()
+        if problem:
+            return False, problem
+        if self.needs_send_pin() and not self.pin_ok(self.ask_pin("Enter the manager or emergency PIN to give the All clear.", parent)):
+            return False, "That PIN is not right. Nothing was cleared."
+        self.perform_all_clear(by, false_alarm)
+        return True, "All clear given."
+
+    def screen_clear_requested(self, screen):
+        """"All clear for everyone" was held on a full-screen message: the same rules, the PIN typed on that screen."""
+        by = "All clear from the full screen (%s)" % computer_name()
+        problem = self.all_clear_problem()
+        if problem:
+            screen.say(problem)
+            return
+        if not self.needs_send_pin():
+            self.perform_all_clear(by)
+            return
+
+        def given(text):
+            if text is None:
+                return
+            if not self.pin_ok(text):
+                screen.say("That PIN is not right. Nothing was cleared.")
+                return
+            self.perform_all_clear(by)
+        screen.ask_pin("PIN to give the All clear:", given)
+
+    def screen_end_requested(self, screen):
+        """"End here" was held on a full-screen message: the PIN (if there is one) is typed on that screen."""
+        if not self.pins():
+            self.request_end_here(ask=False)
+            return
+
+        def given(text):
+            if text is None:
+                return
+            if not self.pin_ok(text):
+                screen.say("That PIN is not right. The message stays.")
+                try:
+                    self.window.statusBar().showMessage("That PIN is not right. The message stays.", 10000)
+                except Exception:
+                    pass
+                return
+            self.end_here_everywhere("pin")
+        screen.ask_pin("PIN to end this message on this computer:", given)
 
     def receive_clear(self, value, relayed=False):
         clear = em.clean_clear(value)
         if not self.enabled():
             raise PermissionError("Emergency messages are switched off on this computer.")
+        keep = [i for i in clear["ids"] if (self.state.get(i) or {}).get("source") == "talio"]
+        if keep:                       # only Talio ends a Talio alert (or End here on this computer)
+            clear = dict(clear, ids=[i for i in clear["ids"] if i not in keep])
+            if not clear["ids"]:
+                return []
         return self.apply_clear(clear)
 
     def apply_clear(self, clear):
@@ -1020,9 +1227,20 @@ class EmergencyController(QtCore.QObject):
         self.finish(show_clear=False)
         return ended
 
-    def request_end_here(self):
-        """The "End here" button was held long enough: ask for the PIN if there is one, then end here."""
-        if self.pins():
+    def end_here_everywhere(self, how):
+        """End here for every zone on this computer: the screen shows the most important alert of all of them, so
+        ending only this zone's own alerts would leave the message up. The other zones end theirs when they see the markers."""
+        for alert in em.read_active(self.base_dir):
+            if not self.state.has(alert["id"]):
+                em.write_marker(self.base_dir, "ended", alert["id"], {"how": how})
+        ended = self.end_here(how)
+        self.presenter.refresh(force=True)
+        return ended
+
+    def request_end_here(self, ask=True):
+        """The "End here" button was held long enough: ask for the PIN if there is one, then end here (the panel's
+        route; a full-screen message asks on itself, see screen_end_requested)."""
+        if self.pins() and ask:
             given = self.ask_pin("Enter the manager or emergency PIN to end this message on this computer.")
             if not self.pin_ok(given):
                 if given is not None:
@@ -1034,7 +1252,7 @@ class EmergencyController(QtCore.QObject):
             how = "pin"
         else:
             how = "hold"
-        self.end_here(how)
+        self.end_here_everywhere(how)
         return True
 
     def finish(self, show_clear):
@@ -1247,7 +1465,8 @@ class EmergencyController(QtCore.QObject):
         s = self.settings
         values, refused = clean_config_report({k: v for k, v in (setup or {}).items() if k in EMERGENCY_SETUP_KEYS},
                                               self.window.source_policy(), None)
-        links = values.pop("emergency_audio", {}) if "emergency_audio" in values else None
+        values.setdefault("emergency_texts", {})          # a business setup is complete: what it no longer lists is gone
+        links = values.pop("emergency_audio", {})
         s.update(values, EMERGENCY_SETUP_KEYS)
         if isinstance(setup, dict) and isinstance(setup.get("setup_version"), str) and len(setup["setup_version"]) < 40:
             s["emergency_setup_version"] = setup["setup_version"]
@@ -1255,11 +1474,40 @@ class EmergencyController(QtCore.QObject):
             s.save()
         except OSError:
             pass
-        if links is not None:
-            s["emergency_audio"] = links
-            self.fetch_sounds(links)
+        self.drop_removed_sounds(links)
+        s["emergency_audio"] = links
+        self.fetch_sounds(links)
         self.window.talio_refused = (list(self.window.talio_refused or []) + refused)[:20]
         return refused
+
+    def drop_removed_sounds(self, links):
+        """A recording the business took away in Talio stops being used (the chime plays again). Only recordings that
+        came from Talio go; the owner's own recordings, chosen in Settings, stay."""
+        import json
+        known = self.known_sounds()
+        sounds = dict(self.settings["emergency_sounds"] or {})
+        changed = False
+        for kind in [k for k in list(known) if k not in links]:
+            entry = known.pop(kind)
+            file = entry.get("file") if isinstance(entry, dict) else ""
+            if file and sounds.get(kind) == file:
+                sounds.pop(kind, None)
+                try:
+                    os.remove(os.path.join(self.folder, os.path.basename(file)))
+                except OSError:
+                    pass
+            changed = True
+        if changed:
+            self.settings["emergency_sounds"] = sounds
+            try:
+                from .settings import open_private, private_dir
+                private_dir(self.folder)
+                with open_private(os.path.join(self.folder, "sounds.json"), "w", encoding="utf-8") as f:
+                    json.dump(known, f)
+                self.settings.save()
+            except OSError:
+                pass
+            self.changed.emit()
 
     def fetch_sounds(self, links, wait=False):
         """Download the recordings in the background (one thread per kind)."""
@@ -1440,11 +1688,12 @@ class EmergencyPanel(QtWidgets.QDialog):
         self.results.setMaximumHeight(120)
         self.results.setAccessibleName("What each zone did")
         self.false_alarm = QtWidgets.QCheckBox("This was a false alarm")
-        self.clear_button = text_button("All clear", primary=True)
-        self.clear_button.clicked.connect(self.give_all_clear)
+        self.clear_button = HoldButton("Hold to give the All clear", controller.end_hold_s() * 1000, colour="#1B5E20", parent=self)
+        self.clear_button.held.connect(self.give_all_clear)
+        self.clear_note = label("", "muted", word_wrap=True)
         self.end_button = HoldButton("End here on this computer", controller.end_hold_s() * 1000, colour="#3a3a3a", parent=self)
         self.end_button.held.connect(controller.request_end_here)
-        for widget in (self.active_text, self.results, self.false_alarm, self.clear_button, self.end_button):
+        for widget in (self.active_text, self.results, self.false_alarm, self.clear_note, self.clear_button, self.end_button):
             active_layout.addWidget(widget)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.honesty)
@@ -1479,10 +1728,12 @@ class EmergencyPanel(QtWidgets.QDialog):
             self.preview.setText("Choose a type of message")
             return
         data = KINDS[self.kind]
-        text = self.message_text() or data["default_text"]
-        self.preview.setText(("TEST – " if self.test.isChecked() else "") + data["default_title"] + "\n" + text)
+        wording = self.controller.kind_text(self.kind)
+        text = self.message_text() or wording["text"]
+        self.preview.setText(("TEST – " if self.test.isChecked() else "") + wording["title"] + "\n" + text +
+                             ("\n" + wording["text2"] if wording["text2"] and not self.message_text() else ""))
         self.preview.setStyleSheet("background: %s; color: #ffffff; font-weight: 700; padding: 8px;" % data["colour"])
-        self.hold.setText("Hold to send %s" % data["default_title"])
+        self.hold.setText("Hold to send %s" % wording["title"])
         self.hold.describe()
         self.hold.setAccessibleName("Hold for %g seconds to send %s" % (self.hold.hold_ms / 1000, data["word"]))
 
@@ -1523,7 +1774,7 @@ class EmergencyPanel(QtWidgets.QDialog):
             self.message.setText("Choose a type of message first.")
             return None
         if c.needs_send_pin():
-            if not c.pin_ok(c.ask_pin("Enter the manager or emergency PIN to send this message.")):
+            if not c.pin_ok(c.ask_pin("Enter the manager or emergency PIN to send this message.", self)):
                 self.message.setText("That PIN is not right. Nothing was sent.")
                 return None
         try:
@@ -1542,17 +1793,12 @@ class EmergencyPanel(QtWidgets.QDialog):
         return result
 
     def give_all_clear(self):
-        box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("All clear")
-        box.setText("Give the All clear? The messages end and the music returns on every zone.")
-        yes = box.addButton("All clear", QtWidgets.QMessageBox.AcceptRole)
-        box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
-        self.confirm_box = box
-        box.exec()
-        if box.clickedButton() is yes:
-            self.controller.clear_alerts(by="%s (%s)" % ("All clear from the Emergency panel", computer_name()),
-                                         false_alarm=self.false_alarm.isChecked())
-            self.refresh()
+        """The hold is done: the PIN (by the rule for sending), then the All clear of what this computer or this network started."""
+        c = self.controller
+        done, text = c.request_all_clear("%s (%s)" % ("All clear from the Emergency panel", computer_name()),
+                                         false_alarm=self.false_alarm.isChecked(), parent=self)
+        self.message.setText(text)
+        self.refresh()
 
     def poll_zones(self):
         """Ask the other zones what they are doing (every 5 s while an alert is active and this panel is open)."""
@@ -1576,6 +1822,12 @@ class EmergencyPanel(QtWidgets.QDialog):
         active = c.state.active()
         self.send_box.setVisible(True)
         self.active_box.setVisible(bool(active))
+        self.clear_button.set_hold_ms(c.end_hold_s() * 1000)
+        self.end_button.set_hold_ms(c.end_hold_s() * 1000)
+        problem = c.all_clear_problem() if active else ""
+        self.clear_note.setText(problem)
+        self.clear_note.setVisible(bool(problem))
+        self.clear_button.setEnabled(not problem)
         if active:
             top = active[0]
             self.active_text.setText("ACTIVE: %s%s – %s (sent %s by %s)" % ("TEST – " if top["test"] else "", top["title"], top["text"],
@@ -1654,7 +1906,7 @@ class InputDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.check)
         buttons.rejected.connect(self.reject)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(label(HONESTY_SHORT, "muted", word_wrap=True))
+        layout.addWidget(label(HONESTY, "muted", word_wrap=True))
         layout.addLayout(form)
         layout.addWidget(self.test)
         layout.addWidget(self.off)

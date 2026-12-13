@@ -184,12 +184,14 @@ def test_the_first_zone_that_gets_a_talio_alert_relays_it_and_the_others_stay_qu
         calls = []
         monkeypatch.setattr(em, "relay", lambda addresses, key, action, value, **kw: calls.append((list(addresses), action)) or
                             {a: {"ok": True, "error": ""} for a in addresses})
+        claims, real_claim = [], em.claim_relay
+        monkeypatch.setattr(em, "claim_relay", lambda *a, **kw: claims.append(real_claim(*a, **kw)) or claims[-1])
         data = {"seq": 3, "active": [alert(players=["a1b2c3d4"], seq=3)], "cleared": []}
         for win in (first, second):
             win.emergency.state.set_player("a1b2c3d4")
             assert win.emergency.reconcile(data) == ["ea_8f3k2m9q4x7c1v5b"]
         assert wait_until(lambda: len(calls) >= 1, 15)
-        time.sleep(0.3)
+        assert claims == [True, False]                 # decided at once, not by waiting: the second zone was refused the relay
         assert len(calls) == 1 and calls[0][1] == "emergency_start"
     finally:
         done(first, second)

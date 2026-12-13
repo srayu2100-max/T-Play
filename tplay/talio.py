@@ -503,8 +503,12 @@ class Connection(QtCore.QObject):
         try:
             controller.reconcile(data)
             setup = data.get("setup")
+            version = data.get("setup_version") if isinstance(data.get("setup_version"), str) else None
             if isinstance(setup, dict):
-                controller.apply_setup(dict(setup, setup_version=str(data.get("setup_version", ""))[:40]))
+                controller.apply_setup(dict(setup, setup_version=str(version or "")[:40]))
+            elif version == "" and self.window.settings["emergency_setup_version"]:
+                # The business removed its whole set-up: Talio then sends an empty version and no setup object.
+                controller.apply_setup({"setup_version": ""})
         except Exception as error:         # a fault here never stops the music sync
             from . import applog
             applog.write("Emergency state from Talio could not be applied: %s: %s" % (type(error).__name__, error))

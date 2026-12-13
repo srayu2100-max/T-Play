@@ -48,3 +48,33 @@ item says what was chosen and why. None of them changes the wire format of secti
 Windows and macOS (modem lines, caffeinate, window levels, multi-monitor, reduced-motion), a real relay and serial adapter,
 a real Raspberry Pi with libgpiod v1 and v2 (both are parsed from fake output), real audio devices and real sound output,
 Wayland behaviour, and a real Talio (the fake Talio mirrors the function's routes).
+
+## After the advisor's review (docs/design/emergency-review-tplay.md)
+
+19. **All clear (C1, H4).** A person's All clear (panel, full screen, phone) ends only alerts whose source is `local` or `lan`.
+    For an alert from Talio it says "Give the All clear in Talio, or use End here on this computer". A signed `emergency_clear`
+    from another computer also leaves Talio-source alerts alone. Only the ids really ended are relayed; only alerts raised
+    on this computer are sent to Talio's `/raise`. The panel and the full-screen "All clear for everyone" need a hold
+    (3 s with a PIN set, 5 s without) and then the PIN by the rule for sending. The phone page needs a 2 s hold; the phone's login PIN
+    is its PIN. The wire format is unchanged.
+20. **End here (H1-H3).** It ends every zone on this computer (markers for every id in the shared active files). The PIN is typed
+    on the full-screen message itself; the panel's dialog is always on top and a child of the panel. The 2-second timer only raises
+    the window (never activates it) and does nothing while a hold or PIN entry is going on. A mouse hold is not cancelled by a focus
+    change; a keyboard hold still is.
+21. **Presenter lock (M1)** uses `setStaleLockTime(0)`: it is stale only when its process is gone, never by the clock. A removed lock
+    file is taken again by the holder.
+22. **Business wording (M2)** from Talio is used for alerts raised on site and in the panel preview. The phone sheet still shows
+    the built-in names on its buttons (the computer uses the business wording for the message itself).
+23. **UDP (M3):** no lock per address (source addresses can be forged), only 50 checks per second on the whole port. HTTP keeps its lock.
+24. **Removed recording (M4):** a recording that came from Talio (listed in `sounds.json`) is deleted when the set-up no longer lists
+    it; the owner's own recordings stay. A delivered set-up is complete: texts it no longer lists are cleared.
+    **Open contract question for the Talio worker:** when the business removes its whole set-up, `setup_version` becomes `""` and
+    the function sends no `setup` object (`if (s.version && ...)`). T-Play copes (an answer with `setup_version: ""` and no `setup`
+    when it has a version stored is read as an empty set-up), but Talio could send `setup: {}` with the empty version instead.
+25. **Music after All clear (M5):** a stream that was reconnecting, or the fallback folder, counts as "was playing".
+26. **Contacts (M6):** the alert an input raised is kept in `state.json` (`inputs`), so after a restart the closed contact does not
+    start a second alert and its release or `clear` ends the restored one.
+27. **Low items:** L1 (README wording), L2 (full sentence on the input dialog), L3 (Windows serial: declared ctypes types,
+    `use_last_error`; not runnable here), L5 and L6 (written in docs/EMERGENCY.md) and L7 (the "did not happen" tests no longer rely on
+    a fixed sleep) are done. **L4 skipped:** resolving a public name to check for a LAN address would need a DNS lookup in the policy
+    that streams share; it is the same accepted limit as for streams, so it is left as it is.

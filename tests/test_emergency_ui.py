@@ -232,26 +232,31 @@ def test_end_here_needs_a_hold_and_the_pin_when_there_is_one(qapp, tmp_path):
         button = screen.end_button
         button.clock = clock
         assert button.hold_ms == 3000
-        asked = []
-        win.emergency.pin_prompt = lambda text: asked.append(text) or "000000"
+        assert not screen.pin_bar.isVisibleTo(screen)
         button.begin()
         clock.now += 2.0
         button.tick()
         button.release()                                        # let go early: nothing
-        assert asked == [] and win.emergency.active()
+        assert not screen.pin_bar.isVisibleTo(screen) and win.emergency.active()
         button.begin()
         clock.now += 3.1
-        button.tick()                                           # held 3 s: now the PIN is asked, and it is wrong
-        assert len(asked) == 1 and win.emergency.active() and not win.emergency.state.ended_here()
+        button.tick()                                           # held 3 s: the PIN field appears ON the screen
+        assert screen.pin_bar.isVisibleTo(screen) and win.emergency.active()
+        screen.pin_field.setText("000000")                      # wrong
+        screen.pin_ok.click()
+        assert not screen.pin_bar.isVisibleTo(screen) and win.emergency.active() and not win.emergency.state.ended_here()
+        assert "not right" in screen.say_label.text()
         button.release()
-        win.emergency.pin_prompt = lambda text: "123456"
         button.begin()
         clock.now += 3.1
         button.tick()
+        screen.pin_field.setText("123456")
+        screen.pin_field.returnPressed.emit()
         assert not win.emergency.active() and win.emergency.state.ended_here() == ["ea_8f3k2m9q4x7c1v5b"]
         assert win.emergency.presenter.screens == []             # the screen is gone ...
         assert win.player.held is False                          # ... and the music may return
         assert not win.emergency.state.start(alert(), "talio")   # Talio listing it again does not bring it back
+        asked = []
         # the emergency PIN works too, and with no PIN at all the hold is 5 s and nothing is asked
         win.settings["manager_pin"] = ""
         assert win.emergency.end_hold_s() == 5
@@ -296,7 +301,7 @@ def test_all_clear_shows_the_green_screen_then_brings_back_the_music(qapp, tmp_p
     try:
         win.emergency.allclear_s = 0.3
         win.play_index(0)
-        win.emergency.start(alert(), "talio")
+        win.emergency.start(alert(), "local")
         assert not win.player.is_playing()
         win.emergency.clear_alerts(["ea_8f3k2m9q4x7c1v5b"], by="Anna (Duty manager)", relay=False)
         assert win.emergency.blocking() and not win.emergency.active()      # the ALL CLEAR screen is up
@@ -322,7 +327,7 @@ def test_all_clear_follows_the_schedule_and_stays_silent_when_closed(qapp, tmp_p
         win.settings["hours"] = {str(d): ["07:00", "23:00"] for d in range(7)}
         win.clock = lambda: dt.datetime(2026, 12, 14, 3, 0)               # closed
         win.play_index(0)
-        win.emergency.start(alert(), "talio")
+        win.emergency.start(alert(), "local")
         win.emergency.clear_alerts(["ea_8f3k2m9q4x7c1v5b"], relay=False)
         assert wait_until(lambda: not win.emergency.blocking(), 15)
         assert not win.player.is_playing() and not win.active              # the venue is closed: it stays silent
@@ -332,7 +337,7 @@ def test_all_clear_follows_the_schedule_and_stays_silent_when_closed(qapp, tmp_p
         win.scheduled_key = None
         win.run_schedule(force=True)
         assert win.player.is_playing()
-        win.emergency.start(alert(id="ea_second0000001"), "talio")
+        win.emergency.start(alert(id="ea_second0000001"), "local")
         assert not win.player.is_playing()
         win.emergency.clear_alerts(["ea_second0000001"], relay=False)
         assert wait_until(lambda: not win.emergency.blocking(), 15)
@@ -345,7 +350,7 @@ def test_music_that_was_paused_stays_paused(qapp, tmp_path):
     win = make_zone(tmp_path)
     try:
         win.emergency.allclear_s = 0.05
-        win.emergency.start(alert(), "talio")                                # nothing was playing
+        win.emergency.start(alert(), "local")                                # nothing was playing
         win.emergency.clear_alerts(["ea_8f3k2m9q4x7c1v5b"], relay=False)
         assert wait_until(lambda: not win.emergency.blocking(), 15)
         assert not win.player.is_playing() and win.player.played == []
@@ -358,9 +363,9 @@ def test_a_new_alert_during_the_all_clear_screen_keeps_the_music_off(qapp, tmp_p
     try:
         win.emergency.allclear_s = 0.4
         win.play_index(0)
-        win.emergency.start(alert(), "talio")
+        win.emergency.start(alert(), "local")
         win.emergency.clear_alerts(["ea_8f3k2m9q4x7c1v5b"], relay=False)
-        win.emergency.start(alert(id="ea_again0000001", kind="shelter", title="SHELTER IN PLACE"), "talio")
+        win.emergency.start(alert(id="ea_again0000001", kind="shelter", title="SHELTER IN PLACE"), "local")
         QtTest.QTest.qWait(700)
         assert win.emergency.blocking() and not win.player.is_playing() and win.player.held
         assert win.emergency.presenter.screens[0].title.text() == "SHELTER IN PLACE"
@@ -447,10 +452,9 @@ def test_the_panel_sends_after_the_hold_and_the_pin(qapp, tmp_path, monkeypatch)
         win.emergency.allclear_s = 0.05
         cleared = []
         win.emergency.cleared.connect(lambda ended, info: cleared.append(info))
-        monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda self: 0)
-        monkeypatch.setattr(QtWidgets.QMessageBox, "clickedButton", lambda self: self.buttons()[0])
         panel.false_alarm.setChecked(True)
-        panel.give_all_clear()
+        win.emergency.pin_prompt = lambda text: "123456"
+        panel.clear_button.held.emit()
         assert cleared and cleared[0]["false_alarm"] is True and not win.emergency.active()
     finally:
         done(win)
