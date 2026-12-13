@@ -293,3 +293,115 @@ The answer to `set_plan` (the zone's plan) has an extra `refused` list when item
 Changed in the same release and **not backward compatible with 0.5.4 or older computers on the same network**: the
 network key no longer travels, requests are signed. See `docs/ZONE-CONTROL.md`. A venue with mixed versions must update
 all its computers (they update themselves).
+
+
+## Emergency (0.6.0)
+
+> **This does not replace the building's certified fire alarm. In a fire, follow the building's alarm and evacuation plan.**
+
+An emergency announcement stops the music on T-Play computers and shows and plays a message. It is software on ordinary
+computers: it has no supervised wiring and no battery backup, and it does not work on a computer that is off, asleep,
+muted or unplugged. The design is `docs/design/emergency-announcement.md`; venues read `docs/EMERGENCY.md`.
+
+An emergency is a **state** (the alerts that are active for a zone), not a command, so it cannot be lost by a missed
+poll: Talio always answers with the whole state, and T-Play makes itself agree with it. Three paths reach a zone and are
+merged by alert id: Talio (this page), signed zone control on the venue network (`ZONE-CONTROL.md`), and the local
+button and inputs.
+
+### Support is announced in `status.emergency`
+
+Every `/sync` from 0.6.0 carries `status.emergency` (its `setup_version` is the last business set-up the zone applied):
+
+```json
+"emergency": {
+  "supported": 1,
+  "active": [ { "id": "ea_8f3k2m9q4x7c1v5b", "kind": "fire", "test": false, "since": "2026-12-14T09:01:12Z",
+                "source": "talio", "state": "playing", "outputs_ok": 2, "outputs_failed": [], "screens": 1 } ],
+  "ended_here": [ "ea_…" ],
+  "sounds": { "fire": "tone", "shelter": "ready", "weather": "tone", "custom": "tone", "all_clear": "tone" },
+  "outputs": { "ok": 2, "failed": [] },
+  "inputs": [ { "id": "in1", "name": "Fire panel relay", "type": "serial", "state": "ok", "line": "open",
+                "last_signal": "", "last_change": "…", "error": "" } ],
+  "setup_version": "e5"
+}
+```
+
+`active[].state` is `received`, `playing`, `failed` (neither the screen nor any output could start), `ended_here` or
+`cleared`. `sounds` values are `tone`, `ready`, `downloading` or `error: <why>` (the chime plays in that case).
+`inputs[].state` is `ok`, `off` or `fault: <why>` (`device not found`, `install gpiod`, `unstable`,
+`no signal for N min`, ...). An older T-Play has no `status.emergency`; Talio shows it as "Needs a T-Play update".
+While an alert is active, `status.state` is `"emergency"` and the music commands below are refused.
+
+### `place.player`
+
+`/sync` answers carry `place.player`: the id of this player in Talio. A zone uses it to know which alerts name it
+(`alert.players`). A LAN alert with a `players` list is applied only if the zone's own id is in it.
+
+### The `emergency` object in an answer
+
+`/sync` answers (always) and `/wait` answers (when something changed) carry:
+
+```json
+"emergency": {
+  "seq": 17,
+  "active": [ <alert>, ... ],
+  "cleared": [ { "id": "ea_...", "at": "...", "by": "...", "text": "...", "false_alarm": false, "test": false } ],
+  "setup_version": "e5",
+  "setup": { ... }
+}
+```
+
+* `seq` is the business's emergency counter. `active` holds only alerts that name this zone. `cleared` holds this zone's
+  All clears of the last 24 hours (at most 20). `setup` is present only when `setup_version` differs from the one the
+  request carried.
+* An **alert** is `{"v": 1, "id": "ea_<8-32 letters or digits>", "kind": "fire|shelter|weather|custom", "title" (60),
+  "text" (280), "text2" (280), "test", "at", "by" (80), "origin", "business", "players": [...], "seq",
+  "source_zone"?: {"zone_id", "port", "computer"}}`. T-Play checks every field and removes control and bidirectional
+  characters; an alert it cannot read is refused and logged, never half shown.
+* T-Play starts every active alert it does not have, unless it was already ended or cleared here (it never starts late).
+  It ends an alert that came from Talio when the alert is in `cleared`, or is missing from `active` in an answer whose
+  `seq` is at least the alert's own (an older answer cannot end it). It never ends an alert that came from the local
+  network or was raised on site because Talio does not list it, unless Talio lists it in `cleared`.
+* Priority: fire 4, shelter 3, weather 2, custom 1, any test 0; ties go to the newest. A test is refused while a real
+  alert is active, and a real alert ends tests. While alerts are active the answer's `poll_seconds` is at most 10.
+
+### `POST /wait` (fast path)
+
+`Authorization: Bearer <device token>`, body `{"seq": <last seq seen or null>, "setup_version": "<last>"}`. Each
+approved zone with emergency receiving on runs this call in a loop on its own thread, client timeout 40 s.
+Talio holds the request up to 25 s and answers `{"emergency": {...}}` as soon as `seq` differs, or
+`{"emergency": null, "seq": n}` at the end. T-Play sends the next `/wait` at once. After an error it waits 2 s, then 5 s,
+then 15 s each time; `/sync` carries the same state, so a broken `/wait` costs at most one poll period. `{"wait": false}`
+means the business turned the fast path off: T-Play stops the loop for 10 minutes. A 401/403 (not approved) also rests
+the loop for 10 minutes.
+
+### `POST /ack`
+
+Body `{"alert": "ea_...", "state": "received|playing|failed|ended_here|cleared", "detail": "<=200 chars", "via":
+"talio|lan|...", "relays": [ {"zone", "outlet", "computer", "ok", "error"} ] }`. Sent when the state of one alert on the
+zone changes. Calls that cannot be delivered are kept for an hour and retried. Talio answers `{"ok": true}`; an alert
+that does not name this zone is ignored.
+
+### `POST /raise`
+
+An alert started on site is recorded in Talio with `{"alert": <alert>}` (origin `app`, `phone`, `contact`,
+`lan_trigger` or `udp`); its All clear with `{"clear": {"v": 1, "ids": [...], "at", "by", "text", "false_alarm",
+"test"}}`. Talio fans it out to the location only if the business allows it. With no internet or no Talio the local and
+LAN paths are unchanged.
+
+### Set-up from the business (`emergency.setup`)
+
+`{"emergency_texts": {kind: {"title", "text", "text2"}}, "emergency_audio": {kind or "all_clear": <link>},
+"emergency_volume" 30-100, "emergency_outputs": "all"|"zone", "emergency_hold_ms" 1000-5000}`. T-Play cleans these
+with the rules of `config` (a value out of range is ignored, not clamped), downloads recordings **at set-up time** (not at
+alarm time) through the same source policy as every other link (`sources.py`; redirects are checked too), accepts only
+audio files up to 15 MB whose first bytes fit their extension, and reports a refused or unusable recording in
+`status.blocked` (the chime plays instead). The zone's own settings keys `emergency_on`, `emergency_pin`,
+`emergency_inputs` and the trigger keys can never be set by Talio.
+
+### What is refused during an emergency
+
+While any alert is active, `play`, `pause`, `next`, `previous`, `volume`, `mute`, `play_playlist`, `play_stream`,
+`announce` and the other music commands, schedules, announcements and updates that would restart the player are refused
+(`{"ok": false, "error": "An emergency message is active on this computer."}`). They are not queued. After the All clear,
+or **End here**, the zone follows its schedule again (or resumes what was playing).

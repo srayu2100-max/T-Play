@@ -68,3 +68,41 @@ See `tplay/sources.py` and `TALIO-API.md`: the same check covers Talio, `/comman
   from that folder to a playlist on the computer. Settings › Talio shows what was left out, and Talio gets it in
   `status.blocked` and `results[].config_warning`.
 * Where guest Wi-Fi shares the network, set "Listen only on this address" in Settings › Zone control.
+
+
+## Emergency announcement (0.6.0)
+
+> **This does not replace the building's certified fire alarm. In a fire, follow the building's alarm and evacuation plan.**
+
+Everything below is on top of the rules above (signed requests, replay protection, owner-only files). Emergency
+messages travel on the venue network without Talio or the internet.
+
+* **Actions.** `emergency_start` (value: an alert), `emergency_clear` (value: an All clear) and `emergency_status` are
+  signed zone-control actions like `play`. A start is refused (400) when the alert does not pass its checks; `emergency_status`
+  answers with the zone's `status.emergency` (see `TALIO-API.md`). While an emergency is active the music actions are
+  refused.
+* **Relay.** The computer that starts an alert sends it to every zone it knows (the Zone controller list), in parallel,
+  one retry at 3 s and one at 10 s. A receiver marks the alert `relayed` and **never relays it again** (one hop), so a
+  loop is impossible. Zones on one computer share one full-screen message and one sound; the first zone claims the relay.
+  A receiver whose All clear was lost asks the sender's `emergency_status` every 30 s; if the sender cannot be reached
+  the alert stays, with a notice (the safe side).
+* **Phone remote roles.** `/remote/login` now knows three PINs: staff, manager and **emergency** (6 to 8 digits, different
+  from the others). The emergency PIN sees only the emergency part of the page and may call only `emergency_start`,
+  `emergency_clear` and `emergency_status`: it cannot pause or change the music. A manager may also send a custom text;
+  a staff PIN gets `emergency_status`, and `emergency_start` only when the owner ticks "The phone remote's staff PIN may
+  also send an emergency message". Staff cannot give the All clear. Everything an alert needs except kind, test, scope
+  and (manager only) text is filled in by T-Play; a phone cannot choose a title, recipients or an origin.
+* **`POST /trigger`.** A building system (BMS, gateway, Node-RED) starts a message through an input configured on
+  that computer. The body is `{"v": 1, "input": "<id>", "action": "start|clear|test|heartbeat", "ts": <unix s>,
+  "nonce": "<hex>", "sig": "<hex>"}` with `sig = HMAC-SHA256(trigger key, "TPlayTrigger1\n<input>\n<action>\n<ts>\n<nonce>")`.
+  The window is 5 minutes and nonces are remembered (a replay is 401). The sender chooses only the action: the kind,
+  text and reach come from the input's settings. Limits: 10 accepted actions per minute per input, and 5 wrong
+  signatures per minute from one address lock that address for a minute (429). A key that was made with "plain" may send
+  `Authorization: Bearer <key>` with `{"input","action"}` for `start`, `test` and `heartbeat`, never `clear`.
+* **UDP.** The same signed JSON as one datagram (at most 1 KB) to `emergency_udp_port` (default 47801; bound like zone
+  control). It is signed only, and **nothing is ever sent back**, so the port cannot reflect traffic. Plain keys do not
+  work over UDP (a key in a broadcast datagram would leak).
+* **Keys.** `emergency_trigger_keys` (per input), `emergency_inputs`, `emergency_pin`, `emergency_on`,
+  `emergency_udp_port`, `remote_staff_emergency` and `emergency_send_pin` are stored owner-only, are never exported with
+  the settings, and are never imported or set by Talio. The trigger key is not the network key: a building system never
+  holds the key that controls the music.
