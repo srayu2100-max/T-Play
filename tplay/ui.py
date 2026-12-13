@@ -3564,7 +3564,11 @@ class SettingsDialog(QtWidgets.QDialog):
                      "network_key": "the network key", "remote_on": "the phone remote",
                      "staff_pin": "the staff PIN", "manager_pin": "the manager PIN",
                      "allow_private_streams": "streams from this network",
-                     "start_at_login": "starting with the computer"}
+                     "start_at_login": "starting with the computer", "emergency_on": "receiving emergency messages",
+                     "emergency_pin": "the emergency PIN", "emergency_inputs": "emergency inputs (relays, network)",
+                     "emergency_trigger_keys": "emergency input keys", "emergency_udp_port": "the emergency UDP port",
+                     "remote_staff_emergency": "emergency messages from the staff PIN",
+                     "emergency_send_pin": "the PIN before sending an emergency message"}
             lines = [names.get(k, "the mail server settings") for k in guarded]
             use_guarded = QtWidgets.QMessageBox.question(
                 self, APP_NAME, "The file also changes what can control this computer or where it reports to:\n\n"
