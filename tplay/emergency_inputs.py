@@ -11,9 +11,13 @@ T-Play must never be wired into a fire panel's detection or sounder circuit. See
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -200,7 +204,8 @@ def clean_input(value):
     out["heartbeat_min"] = beat
     device = value.get("device", "") or ""
     if kind == "serial":
-        if not isinstance(device, str) or not re.fullmatch(r"(COM\d{1,3}|/dev/[A-Za-z0-9_.\-]{1,40}|\\\\\.\\COM\d{1,3})", device):
+        if not isinstance(device, str) or ".." in device or \
+                not re.fullmatch(r"(COM\d{1,3}|/dev/[A-Za-z0-9_.\-]{1,40}|\\\\\.\\COM\d{1,3})", device):
             raise ValueError("a serial device looks like COM4 or /dev/ttyUSB0")
         out["device"] = device
         if value.get("line", "cts") not in LINES:
@@ -227,6 +232,237 @@ def clean_inputs(values):
     return good
 
 
+
+# ---- relay contacts: the logic, and the readers of a serial port and a GPIO pin ----------------------------------------------------
+
+UNSTABLE_CHANGES = 10                 # more changes than this in a minute: the line is unstable
+UNSTABLE_QUIET_S = 30                 # and is ignored until it has been steady this long
+RETRY_S = 5                           # a missing device is looked for again this often
+POLL_S = 0.25
+
+
+class ContactLogic:
+    """What a contact line means, with a clock that is passed in (so a test can move it). The line must be in its active
+    state for steady_ms before "start"; a release gives "clear" only when the input says so; a line that flips more than
+    10 times in a minute is a fault and ignored until it has been steady for 30 s."""
+
+    def __init__(self, steady_ms, on_release="nothing"):
+        self.steady = steady_ms / 1000.0
+        self.on_release = on_release
+        self.level = None              # the last level read (True: the active state)
+        self.since = 0.0               # when the level last changed
+        self.fired = False
+        self.changes = []
+        self.unstable = False
+
+    def update(self, level, now):
+        """level: True when the contact is in its active state. Returns ["start"], ["clear"] or []."""
+        events = []
+        if self.level is None:
+            self.level, self.since = level, now
+        elif level != self.level:
+            self.level, self.since = level, now
+            self.changes = [t for t in self.changes if now - t < 60] + [now]
+            if len(self.changes) > UNSTABLE_CHANGES:
+                self.unstable = True
+        if self.unstable:
+            if now - self.since >= UNSTABLE_QUIET_S:
+                self.unstable = False
+                self.changes = []
+            else:
+                return events
+        held = now - self.since >= self.steady
+        if self.level and held and not self.fired:
+            self.fired = True
+            events.append("start")
+        elif not self.level and held and self.fired:
+            self.fired = False
+            if self.on_release == "clear":
+                events.append("clear")
+        return events
+
+
+class SerialReader:
+    """A modem line of a serial port: DTR is raised so that a contact wired from DTR to CTS (DSR, DCD, RI) shows up as
+    a line that is high while the contact is closed. Standard library only (termios and fcntl; ctypes on Windows)."""
+
+    def __init__(self, device, line):
+        self.device, self.line = device, line
+        self.handle = None
+
+    def open(self):
+        if sys.platform == "win32":
+            self._open_windows()
+        else:
+            self._open_posix()
+
+    # POSIX
+    def _open_posix(self):
+        import stat
+        if not os.path.exists(self.device):
+            raise FileNotFoundError("device not found")
+        try:
+            fd = os.open(self.device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except PermissionError:
+            raise PermissionError("no permission to use %s (on Linux, add this user to the dialout group)" % self.device)
+        except OSError as error:
+            raise OSError("cannot open %s: %s" % (self.device, error.strerror or error))
+        try:
+            if not stat.S_ISCHR(os.fstat(fd).st_mode):
+                raise OSError("%s is not a serial port" % self.device)
+            import fcntl
+            import termios
+            fcntl.ioctl(fd, termios.TIOCMBIS, struct_int(termios.TIOCM_DTR))
+        except Exception:
+            os.close(fd)
+            raise
+        self.handle = fd
+
+    def _bits(self):
+        import termios
+        return {"cts": termios.TIOCM_CTS, "dsr": termios.TIOCM_DSR, "dcd": termios.TIOCM_CD, "ri": termios.TIOCM_RI}[self.line]
+
+    def read(self):
+        if self.handle is None:
+            raise FileNotFoundError("device not found")
+        if sys.platform == "win32":
+            return self._read_windows()
+        import fcntl
+        import termios
+        try:
+            raw = fcntl.ioctl(self.handle, termios.TIOCMGET, struct_int(0))
+        except OSError:
+            self.close()
+            raise FileNotFoundError("device not found")        # unplugged while open
+        return bool(struct_value(raw) & self._bits())
+
+    # Windows
+    def _open_windows(self):
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.windll.kernel32
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        name = self.device if self.device.startswith("\\\\.\\") else "\\\\.\\" + self.device
+        handle = kernel.CreateFileW(name, 0xC0000000, 0, None, 3, 0, None)       # GENERIC_READ|WRITE, OPEN_EXISTING
+        if handle in (None, wintypes.HANDLE(-1).value, -1):
+            code = ctypes.GetLastError()
+            if code in (2, 3):
+                raise FileNotFoundError("device not found")
+            raise OSError("cannot open %s (Windows error %d)" % (self.device, code))
+        if not kernel.EscapeCommFunction(handle, 5):                              # SETDTR
+            kernel.CloseHandle(handle)
+            raise OSError("%s does not let T-Play raise DTR" % self.device)
+        self.handle = handle
+
+    def _read_windows(self):
+        import ctypes
+        from ctypes import wintypes
+        status = wintypes.DWORD(0)
+        if not ctypes.windll.kernel32.GetCommModemStatus(self.handle, ctypes.byref(status)):
+            self.close()
+            raise FileNotFoundError("device not found")
+        mask = {"cts": 0x10, "dsr": 0x20, "ri": 0x40, "dcd": 0x80}[self.line]     # MS_CTS_ON, DSR, RING, RLSD
+        return bool(status.value & mask)
+
+    def close(self):
+        handle, self.handle = self.handle, None
+        if handle is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                ctypes.windll.kernel32.CloseHandle(handle)
+            else:
+                os.close(handle)
+        except Exception:
+            pass
+
+
+def struct_int(value):
+    import struct
+    return struct.pack("I", value)
+
+
+def struct_value(raw):
+    import struct
+    return struct.unpack("I", raw[:4])[0] if isinstance(raw, (bytes, bytearray)) else int(raw)
+
+
+def run_tool(argv, timeout=3):
+    """Run a command (a list: never a shell) and return (code, output, errors). Replaced in tests."""
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, shell=False)
+    return done.returncode, done.stdout, done.stderr
+
+
+GPIO_DEVICE = re.compile(r"[A-Za-z0-9_\-]{1,32}:\d{1,3}\Z")
+
+
+class GpioReader:
+    """A Raspberry Pi pin with a contact to ground, read with gpioget (libgpiod tools, version 1 or 2). The pin has the
+    pull-up on, so a closed contact reads low. Never a shell: the chip and line are checked and passed as arguments."""
+
+    def __init__(self, device, runner=None, which=shutil.which):
+        if not GPIO_DEVICE.match(device or ""):
+            raise ValueError("a GPIO device looks like gpiochip0:17")
+        self.chip, self.pin = device.split(":")
+        self.runner = runner or run_tool
+        self.which = which
+        self.version = 0
+
+    def open(self):
+        if not self.which("gpioget") and self.runner is run_tool:
+            raise FileNotFoundError("install gpiod")
+        try:
+            code, out, err = self.runner(["gpioget", "--version"])
+        except (FileNotFoundError, PermissionError):
+            raise FileNotFoundError("install gpiod")
+        text = (out or "") + (err or "")
+        if code != 0 and "gpioget" not in text:
+            raise FileNotFoundError("install gpiod")
+        found = re.search(r"v?(\d+)\.\d+", text)
+        self.version = 2 if found and int(found.group(1)) >= 2 else 1
+
+    def command(self):
+        if self.version == 2:
+            return ["gpioget", "--bias=pull-up", "-c", self.chip, self.pin]
+        return ["gpioget", "-B", "pull-up", self.chip, self.pin]
+
+    @staticmethod
+    def parse(text):
+        """True when the line reads LOW (the contact is closed). Version 1 prints 0 or 1; version 2 prints "17"=active."""
+        text = (text or "").strip()
+        if re.search(r"=\s*inactive", text) or re.fullmatch(r"0", text):
+            return True
+        if re.search(r"=\s*active", text) or re.fullmatch(r"1", text):
+            return False
+        raise ValueError("gpioget said something unexpected")
+
+    def read(self):
+        if not self.version:
+            self.open()
+        try:
+            code, out, err = self.runner(self.command())
+        except (FileNotFoundError, PermissionError):
+            raise FileNotFoundError("install gpiod")
+        except subprocess.TimeoutExpired:
+            raise OSError("gpioget did not answer")
+        if code != 0:
+            message = " ".join((err or "").split())[:80]
+            if "No such file" in (err or "") or "cannot find" in (err or "").lower() or "not found" in (err or "").lower():
+                raise FileNotFoundError("device not found")
+            raise OSError("cannot read the pin: %s" % (message or "gpioget failed"))
+        return self.parse(out)
+
+    def close(self):
+        pass
+
+
+def make_reader(cfg):
+    if cfg["type"] == "serial":
+        return SerialReader(cfg["device"], cfg["line"])
+    return GpioReader(cfg["device"])
+
+
 # ---- the inputs of one window ------------------------------------------------------------------------------------------------
 
 class InputState:
@@ -241,11 +477,14 @@ class InputState:
         self.last_change = em.now_iso()
         self.last_signal_ts = 0.0
         self.created = time.time()
+        self.notify = None             # called with this state when it turns into a (new) fault
 
     def set_state(self, state, error=""):
         if state != self.state or error != self.error:
             self.state, self.error = state, error
             self.last_change = em.now_iso()
+            if state == "fault" and self.notify is not None:
+                self.notify(self)
 
     def as_dict(self):
         state = self.state if self.state != "fault" else "fault: %s" % self.error
@@ -260,11 +499,17 @@ class InputManager(QtCore.QObject):
     changed = QtCore.Signal()
     event_arrived = QtCore.Signal(str, str, str)       # input id, action, how (from the UDP thread to the window's thread)
 
-    def __init__(self, controller, clock=time.time):
+    def __init__(self, controller, clock=time.time, reader_factory=None, poll=True):
         super().__init__(controller)
         self.controller = controller
         self.clock = clock
+        self.reader_factory = reader_factory or make_reader
         self.states = {}
+        self.contacts = {}                 # input id -> {"reader", "logic", "retry"}
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(int(POLL_S * 1000))
+        self.timer.timeout.connect(self.tick)
+        self.poll = poll
         self.udp = None
         self.gate = TriggerGate(self.keys, clock)
         self.event_arrived.connect(self.handle_action)
@@ -298,13 +543,16 @@ class InputManager(QtCore.QObject):
             state = old.get(cfg["id"])
             if state is None or state.cfg["type"] != cfg["type"]:
                 state = InputState(cfg)
+                state.created = self.clock()
             state.cfg = cfg
+            state.notify = self.fault_seen
             if cfg["off"]:
                 state.set_state("off")
             elif state.state == "off":
                 state.set_state("ok")
             self.states[cfg["id"]] = state
         self.restart_udp()
+        self.restart_contacts(configs)
         self.changed.emit()
 
     def restart_udp(self):
@@ -323,12 +571,121 @@ class InputManager(QtCore.QObject):
                     state.set_state("fault", "the UDP port could not be opened: %s" % error)
 
     def close(self):
+        self.timer.stop()
+        for contact in self.contacts.values():
+            contact["reader"].close()
+        self.contacts = {}
         if self.udp is not None:
             self.udp.close()
             self.udp = None
 
     def udp_port(self):
         return self.udp.port if self.udp is not None else 0
+
+    # -- relay contacts (serial port, GPIO pin)
+    def restart_contacts(self, configs=None):
+        configs = self.configs() if configs is None else configs
+        wanted = {c["id"]: c for c in configs if c["type"] in ("serial", "gpio") and not c["off"]}
+        for ident in list(self.contacts):
+            contact = self.contacts[ident]
+            same = ident in wanted and contact["cfg"] == wanted[ident]
+            if not same:
+                contact["reader"].close()
+                del self.contacts[ident]
+        for ident, cfg in wanted.items():
+            if ident in self.contacts:
+                continue
+            try:
+                reader = self.reader_factory(cfg)
+            except Exception as error:
+                self.states[ident].set_state("fault", "%s" % error)
+                continue
+            self.contacts[ident] = {"cfg": cfg, "reader": reader, "logic": ContactLogic(cfg["steady_ms"], cfg["on_release"]),
+                                    "retry": 0.0, "open": False}
+        if self.contacts or any(c["heartbeat_min"] for c in configs if c["type"] in TRIGGER_TYPES and not c["off"]):
+            if self.poll:
+                self.timer.start()
+        else:
+            self.timer.stop()
+
+    def tick(self, now=None):
+        """Every 250 ms: read each contact, and look for silent integrations. now is passed in by tests."""
+        now = self.clock() if now is None else now
+        for ident in list(self.contacts):
+            self.contact_step(ident, now)
+        self.supervise(now)
+
+    def contact_step(self, ident, now):
+        contact, state = self.contacts.get(ident), self.states.get(ident)
+        if contact is None or state is None:
+            return []
+        if now < contact["retry"]:
+            return []
+        reader, cfg = contact["reader"], contact["cfg"]
+        try:
+            if not contact["open"]:
+                reader.open()
+                contact["open"] = True
+            level = reader.read()
+        except FileNotFoundError as error:
+            return self.contact_failed(contact, state, now, str(error) or "device not found")
+        except (OSError, ValueError) as error:
+            return self.contact_failed(contact, state, now, str(error)[:120] or "cannot read the line")
+        if cfg["type"] == "serial":
+            active = level if cfg["active"] == "closed" else not level
+        else:
+            active = level if cfg["active"] == "closed" else not level            # GpioReader says True when closed
+        state.line = "closed" if level else "open"
+        logic = contact["logic"]
+        events = logic.update(active, now)
+        if logic.unstable:
+            state.set_state("fault", "unstable")
+        elif state.state == "fault":
+            state.set_state("ok")                           # the device is back, or the line is steady again
+        for event in events:
+            if event == "start" and self.live_alert(ident):
+                continue                                    # this input's alert is still active: one alert, not one per closing
+            self.handle_action(ident, event, "contact")
+        return events
+
+    def contact_failed(self, contact, state, now, reason):
+        contact["open"] = False
+        contact["reader"].close()
+        contact["retry"] = now + RETRY_S
+        contact["logic"] = ContactLogic(contact["cfg"]["steady_ms"], contact["cfg"]["on_release"])     # starts again when it is back
+        state.set_state("fault", reason)
+        return []
+
+    def live_alert(self, input_id):
+        ident = self.controller.raised_by.get(input_id)
+        return bool(ident and self.controller.state.has(ident))
+
+    def supervise(self, now):
+        """A UDP or HTTP integration that said it would send a heartbeat and has gone quiet."""
+        for ident, state in self.states.items():
+            cfg = state.cfg
+            if cfg["type"] not in TRIGGER_TYPES or cfg["off"] or not cfg["heartbeat_min"]:
+                continue
+            last = state.last_signal_ts or state.created
+            late = now - last
+            if late > cfg["heartbeat_min"] * 60:
+                state.set_state("fault", "no signal for %d min" % max(cfg["heartbeat_min"], int(late // 60)))
+
+    def fault_seen(self, state):
+        """A new fault: the log (once per change), the status bar and every screen that shows the inputs."""
+        text = "emergency input %s: %s" % (state.cfg["name"], state.error)
+        from . import applog
+        try:
+            applog.write(text)
+        except Exception:
+            pass
+        window = getattr(self.controller, "window", None)
+        try:
+            window.statusBar().showMessage("Emergency input fault: %s - %s" % (state.cfg["name"], state.error), 30000)
+        except Exception:
+            pass
+        self.fault_text = text
+        self.changed.emit()
 
     # -- what arrives
     def trigger_verify(self, ip, data, bearer):

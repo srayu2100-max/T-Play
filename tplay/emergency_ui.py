@@ -1590,6 +1590,265 @@ class EmergencyPanel(QtWidgets.QDialog):
 
 # ---- Settings > Emergency -----------------------------------------------------------------------------------------------------
 
+class InputDialog(QtWidgets.QDialog):
+    """One integration input: what it listens to, and the message it starts. What a sender says never changes the message."""
+
+    def __init__(self, cfg, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Emergency input")
+        self.cfg = dict(cfg)
+        self.name = QtWidgets.QLineEdit(cfg.get("name", ""))
+        self.name.setAccessibleName("Name of the input")
+        self.type = QtWidgets.QComboBox()
+        for value, text in (("serial", "Relay contact on a serial (COM) port"), ("gpio", "Relay contact on a Raspberry Pi pin"),
+                            ("http", "Signed network message (HTTP)"), ("udp", "Signed network message (UDP)")):
+            self.type.addItem(text, value)
+        self.type.setCurrentIndex(max(0, self.type.findData(cfg.get("type", "serial"))))
+        self.device = QtWidgets.QLineEdit(cfg.get("device", ""))
+        self.device.setPlaceholderText("COM4, /dev/ttyUSB0 or gpiochip0:17")
+        self.line = QtWidgets.QComboBox()
+        for value in ("cts", "dsr", "dcd", "ri"):
+            self.line.addItem(value.upper(), value)
+        self.line.setCurrentIndex(max(0, self.line.findData(cfg.get("line", "cts"))))
+        self.active = QtWidgets.QComboBox()
+        self.active.addItem("Contact closes", "closed")
+        self.active.addItem("Contact opens", "open")
+        self.active.setCurrentIndex(max(0, self.active.findData(cfg.get("active", "closed"))))
+        self.steady = QtWidgets.QSpinBox()
+        self.steady.setRange(500, 10000)
+        self.steady.setSingleStep(500)
+        self.steady.setSuffix(" ms")
+        self.steady.setValue(cfg.get("steady_ms", 2000))
+        self.kind = QtWidgets.QComboBox()
+        for key, info in KINDS.items():
+            self.kind.addItem(info["default_title"].title(), key)
+        self.kind.setCurrentIndex(max(0, self.kind.findData(cfg.get("kind", "fire"))))
+        self.text = QtWidgets.QLineEdit(cfg.get("text", ""))
+        self.text.setMaxLength(280)
+        self.text.setPlaceholderText("Empty: the standard text of this kind")
+        self.scope = QtWidgets.QComboBox()
+        self.scope.addItem("Every T-Play computer on this network", "lan")
+        self.scope.addItem("This computer only", "self")
+        self.scope.setCurrentIndex(max(0, self.scope.findData(cfg.get("scope", "lan"))))
+        self.release = QtWidgets.QComboBox()
+        self.release.addItem("Nothing (a person gives the All clear)", "nothing")
+        self.release.addItem("Give the All clear", "clear")
+        self.release.setCurrentIndex(max(0, self.release.findData(cfg.get("on_release", "nothing"))))
+        self.test = QtWidgets.QCheckBox("Every message from this input is a TEST")
+        self.test.setChecked(bool(cfg.get("test")))
+        self.beat = QtWidgets.QSpinBox()
+        self.beat.setRange(0, 1440)
+        self.beat.setSuffix(" min")
+        self.beat.setSpecialValueText("No heartbeat")
+        self.beat.setValue(cfg.get("heartbeat_min", 0))
+        self.off = QtWidgets.QCheckBox("Switched off")
+        self.off.setChecked(bool(cfg.get("off")))
+        self.problem = label("", "muted", word_wrap=True)
+        form = QtWidgets.QFormLayout()
+        for text, widget in (("Name", self.name), ("Type", self.type), ("Device", self.device), ("Line", self.line),
+                             ("Active when", self.active), ("Steady for", self.steady), ("Message", self.kind), ("Text", self.text),
+                             ("Reaches", self.scope), ("When the contact releases", self.release),
+                             ("Heartbeat (network inputs)", self.beat)):
+            form.addRow(text, widget)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.check)
+        buttons.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(label(HONESTY_SHORT, "muted", word_wrap=True))
+        layout.addLayout(form)
+        layout.addWidget(self.test)
+        layout.addWidget(self.off)
+        layout.addWidget(self.problem)
+        layout.addWidget(buttons)
+        self.type.currentIndexChanged.connect(self.shape)
+        self.shape()
+
+    def shape(self):
+        kind = self.type.currentData()
+        contact = kind in ("serial", "gpio")
+        for widget in (self.device, self.active, self.steady, self.release):
+            widget.setEnabled(contact)
+        self.line.setEnabled(kind == "serial")
+        self.beat.setEnabled(not contact)
+
+    def value(self):
+        out = dict(self.cfg, name=self.name.text().strip(), type=self.type.currentData(), kind=self.kind.currentData(),
+                   text=self.text.text().strip(), scope=self.scope.currentData(), test=self.test.isChecked(), off=self.off.isChecked(),
+                   heartbeat_min=self.beat.value() if self.type.currentData() in ("udp", "http") else 0)
+        if self.type.currentData() in ("serial", "gpio"):
+            out.update(device=self.device.text().strip(), line=self.line.currentData(), active=self.active.currentData(),
+                       steady_ms=self.steady.value(), on_release=self.release.currentData())
+        else:
+            out.update(device="")
+        return out
+
+    def check(self):
+        from .emergency_inputs import clean_input
+        try:
+            self.result_value = clean_input(self.value())
+        except ValueError as error:
+            self.problem.setText("This input cannot be saved: %s." % error)
+            return
+        self.accept()
+
+
+class InputsSection(QtWidgets.QWidget):
+    """Settings > Emergency > Inputs: relay contacts and network messages that start an emergency message on their own."""
+
+    def __init__(self, settings, controller=None, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.controller = controller
+        from .emergency_inputs import clean_inputs
+        self.inputs = clean_inputs(settings["emergency_inputs"])
+        self.keys = {k: dict(v) for k, v in (settings["emergency_trigger_keys"] or {}).items() if isinstance(v, dict)}
+        self.list = QtWidgets.QListWidget()
+        self.list.setMaximumHeight(130)
+        self.list.setAccessibleName("Emergency inputs")
+        self.udp = QtWidgets.QSpinBox()
+        self.udp.setRange(1024, 65535)
+        self.udp.setValue(settings["emergency_udp_port"])
+        self.note = label("", "muted", word_wrap=True)
+        self.buttons = {}
+        row = QtWidgets.QHBoxLayout()
+        for name, text, action in (("add", "Add", self.add), ("edit", "Edit", self.edit), ("remove", "Remove", self.remove),
+                                   ("test", "Test input", self.test_input), ("key", "New key", self.new_key),
+                                   ("revoke", "Revoke key", self.revoke_key)):
+            button = text_button(text)
+            button.clicked.connect(action)
+            self.buttons[name] = button
+            row.addWidget(button)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(label("INPUTS", "section"))
+        layout.addWidget(label("A relay contact on a COM port or Raspberry Pi pin, or a signed network message from a building "
+                               "system, can start the message below. The contact must be a volt-free relay output that the fire "
+                               "panel's installer provides: never connect T-Play to a detector or sounder circuit. " + HONESTY, "muted", word_wrap=True))
+        layout.addWidget(self.list)
+        layout.addLayout(row)
+        udp_row = QtWidgets.QHBoxLayout()
+        udp_row.addWidget(label("UDP port for network messages", word_wrap=True), 1)
+        udp_row.addWidget(self.udp)
+        layout.addLayout(udp_row)
+        layout.addWidget(self.note)
+        self.list.currentRowChanged.connect(self.update_buttons)
+        self.fill()
+
+    def states(self):
+        manager = getattr(self.controller, "inputs", None)
+        return {s["id"]: s for s in manager.status()} if manager is not None else {}
+
+    def fill(self):
+        row = self.list.currentRow()
+        self.list.clear()
+        states = self.states()
+        for cfg in self.inputs:
+            info = states.get(cfg["id"], {})
+            state = "off" if cfg["off"] else info.get("state", "not started yet")
+            where = {"serial": cfg["device"] + " " + cfg["line"].upper(), "gpio": cfg["device"], "udp": "UDP", "http": "HTTP"}[cfg["type"]]
+            key = "key made" if cfg["id"] in self.keys else ("no key yet" if cfg["type"] in ("udp", "http") else "")
+            text = "%s - %s - %s%s%s" % (cfg["name"], where, state, " - " + key if key else "",
+                                         " - last signal " + info["last_signal"][11:19] if info.get("last_signal") else "")
+            item = QtWidgets.QListWidgetItem(text)
+            item.setData(Qt.UserRole, cfg["id"])
+            if state.startswith("fault"):
+                item.setForeground(QtGui.QBrush(QtGui.QColor("#ff8a80")))
+            self.list.addItem(item)
+        if 0 <= row < self.list.count():
+            self.list.setCurrentRow(row)
+        self.update_buttons()
+
+    def current(self):
+        row = self.list.currentRow()
+        return self.inputs[row] if 0 <= row < len(self.inputs) else None
+
+    def update_buttons(self, *_args):
+        cfg = self.current()
+        for name in ("edit", "remove", "test"):
+            self.buttons[name].setEnabled(cfg is not None)
+        network = cfg is not None and cfg["type"] in ("udp", "http")
+        self.buttons["key"].setEnabled(network)
+        self.buttons["revoke"].setEnabled(network and cfg["id"] in self.keys)
+
+    def next_id(self):
+        used = {c["id"] for c in self.inputs}
+        number = 1
+        while "in%d" % number in used:
+            number += 1
+        return "in%d" % number
+
+    def add(self):
+        dialog = InputDialog({"id": self.next_id(), "type": "serial", "kind": "fire", "scope": "lan"}, self)
+        if dialog.exec():
+            self.inputs.append(dialog.result_value)
+            self.fill()
+            self.list.setCurrentRow(len(self.inputs) - 1)
+
+    def edit(self):
+        cfg = self.current()
+        if cfg is None:
+            return
+        dialog = InputDialog(cfg, self)
+        if dialog.exec():
+            self.inputs[self.list.currentRow()] = dialog.result_value
+            self.fill()
+
+    def remove(self):
+        cfg = self.current()
+        if cfg is not None:
+            self.inputs = [c for c in self.inputs if c["id"] != cfg["id"]]
+            self.keys.pop(cfg["id"], None)
+            self.fill()
+
+    def test_input(self):
+        """A TEST alert on this computer only (what is saved is used: press OK in Settings first for a new input)."""
+        cfg = self.current()
+        manager = getattr(self.controller, "inputs", None)
+        if cfg is None or manager is None:
+            return
+        if manager.cfg(cfg["id"]) is None:
+            self.note.setText("Press OK to save this input first, then open Settings again to test it.")
+            return
+        started = manager.test(cfg["id"])
+        self.note.setText("A TEST message was started on this computer." if started else
+                          "The test could not start (a real alert may be active, or receiving is off).")
+
+    def new_key(self):
+        """Makes a secret key for a network input and shows it ONCE; only this computer keeps it."""
+        from .emergency_inputs import new_trigger_key
+        cfg = self.current()
+        if cfg is None or cfg["type"] not in ("udp", "http"):
+            return
+        key = new_trigger_key()
+        self.keys[cfg["id"]] = {"name": cfg["name"][:60], "key": key, "plain": False}
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Key for %s" % cfg["name"])
+        box.setTextFormat(Qt.PlainText)
+        box.setText("Copy this key into the building system now. It is shown only once.\n\nInput id: %s\nKey: %s\n\n"
+                    "Keep it secret: anyone with the key can start an emergency message here. Press OK in Settings to save it. "
+                    "A new key replaces the old one." % (cfg["id"], key))
+        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.exec()
+        self.fill()
+
+    def revoke_key(self):
+        cfg = self.current()
+        if cfg is not None and self.keys.pop(cfg["id"], None) is not None:
+            self.note.setText("The key of %s is revoked when you press OK." % cfg["name"])
+            self.fill()
+
+    def apply(self):
+        """Copy the working list into the settings. Returns "" or what is wrong."""
+        ids = [c["id"] for c in self.inputs]
+        if len(set(ids)) != len(ids):
+            return "Two emergency inputs have the same id."
+        s = self.settings
+        s["emergency_inputs"] = [dict(c) for c in self.inputs]
+        s["emergency_trigger_keys"] = {k: v for k, v in self.keys.items() if k in ids}
+        s["emergency_udp_port"] = self.udp.value()
+        return ""
+
+
 class EmergencySettingsPage(QtWidgets.QWidget):
     """The Emergency page of Settings. apply() copies the form into the settings (and says what is wrong, or "")."""
 
@@ -1653,7 +1912,9 @@ class EmergencySettingsPage(QtWidgets.QWidget):
         self.hold.setValue(max(1, min(5, round(settings["emergency_hold_ms"] / 1000))))
         self.staff = QtWidgets.QCheckBox("The phone remote's staff PIN may also send an emergency message")
         self.staff.setChecked(settings["remote_staff_emergency"])
-        self.extra = QtWidgets.QVBoxLayout()               # the inputs section is added here
+        self.extra = QtWidgets.QVBoxLayout()
+        self.inputs_section = InputsSection(settings, controller)
+        self.extra.addWidget(self.inputs_section)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
@@ -1758,4 +2019,4 @@ class EmergencySettingsPage(QtWidgets.QWidget):
         s["emergency_send_pin"] = self.send_pin.currentData()
         s["emergency_hold_ms"] = self.hold.value() * 1000
         s["remote_staff_emergency"] = self.staff.isChecked()
-        return ""
+        return self.inputs_section.apply()
