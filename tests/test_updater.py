@@ -351,3 +351,16 @@ def test_windows_installer_must_carry_the_same_publishers_signature():
                                                                                "setup.exe": bad}))
     # This copy is not signed itself: there is nothing to compare with, so it can still update.
     updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "NotSigned\n", "setup.exe": "NotSigned\n"}))
+
+
+def test_a_silent_windows_update_replaces_the_same_kind_of_install():
+    mine = r"C:\Users\ana\AppData\Local\Programs\T-Play\T-Play.exe"
+    shared = r"C:\Program Files\T-Play\T-Play.exe"
+    local = r"C:\Users\ana\AppData\Local"
+    import ntpath
+    import unittest.mock as mock
+    with mock.patch.object(updater.os, "path", ntpath), mock.patch.object(updater.os, "sep", "\\"):
+        assert updater.windows_install_scope(mine, local, is_admin=False) == "/CURRENTUSER"
+        assert updater.windows_install_scope(shared, local, is_admin=True) == "/ALLUSERS"
+        with pytest.raises(ValueError, match="administrator"):
+            updater.windows_install_scope(shared, local, is_admin=False)

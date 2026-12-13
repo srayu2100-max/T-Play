@@ -404,6 +404,28 @@ def check_windows_signature(installer, current_exe, run=subprocess.run):
                          % (new_status or "no signature"))
 
 
+def windows_install_scope(executable, local_app_data=None, is_admin=None):
+    """"/CURRENTUSER" or "/ALLUSERS": which kind of install the running copy is, found from where it lives (a copy in
+    the user's own AppData folder, or one for every user in Program Files). The silent installer is told, so it
+    updates this copy and does not make a second one. Raises ValueError when only an administrator can update it."""
+    local = os.path.normcase(os.path.abspath(local_app_data if local_app_data is not None
+                                             else os.environ.get("LOCALAPPDATA", ""))) if (
+        local_app_data or os.environ.get("LOCALAPPDATA")) else ""
+    folder = os.path.normcase(os.path.abspath(os.path.dirname(executable)))
+    if local and (folder == local or folder.startswith(local + os.sep)):
+        return "/CURRENTUSER"
+    if is_admin is None:
+        try:
+            import ctypes
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            is_admin = False
+    if not is_admin:
+        raise ValueError("This copy of T-Play is installed for every user of this computer: an administrator must "
+                         "update it (or run the new setup as administrator).")
+    return "/ALLUSERS"
+
+
 def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pid=None):
     """Start installing the downloaded file. The caller must then quit T-Play promptly.
     Returns the log file the helper writes to."""
@@ -413,7 +435,7 @@ def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pi
     log = os.path.join(log_folder, "update.log")
     if kind == "setup":
         check_windows_signature(path, executable)
-        command = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+        command = [path, windows_install_scope(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                    "/RELAUNCH=%d" % int(relaunch), "/LOG=%s" % log]
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen(command, creationflags=flags, close_fds=True)
