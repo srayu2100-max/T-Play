@@ -788,7 +788,10 @@ class Presenter(QtCore.QObject):
                     pass
             self.connected = False
         if self.holding:
-            self.lock.unlock()
+            if self.still_ours():
+                self.lock.unlock()
+            else:                                          # another process holds the file now: leave it alone
+                self.orphans.append(self.lock)
             self.holding = False
         self.report = {"ok": 0, "failed": []}
 

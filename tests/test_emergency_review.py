@@ -598,6 +598,24 @@ def test_r2_l3_a_presenter_that_lost_its_lock_stops_showing_and_does_not_delete_
         done(lobby)
 
 
+def test_final_a_release_on_exit_does_not_delete_a_lock_file_that_is_not_ours(qapp, tmp_path):
+    lobby = make_zone(tmp_path, "Lobby")
+    try:
+        lobby.emergency.start(alert(id=WORDS["B"]), "local")
+        presenter = lobby.emergency.presenter
+        assert presenter.holding
+        path = presenter.lock_path
+        os.remove(path)
+        with open(path, "w") as f:
+            f.write("1\nsomeone\nelsewhere\n")
+        presenter.still_ours = lambda: False
+        presenter.release()                                            # what closing T-Play does
+        assert not presenter.holding
+        assert os.path.exists(path) and open(path).read().startswith("1\n")
+    finally:
+        done(lobby)
+
+
 def test_r2_l4_a_contact_that_opened_during_a_power_cut_clears_the_restored_alert(qapp, tmp_path):
     from test_emergency_inputs import Clock as FakeClock, FakeReader
     clock, readers = FakeClock(), {}
