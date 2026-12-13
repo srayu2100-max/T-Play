@@ -233,6 +233,9 @@ def filter_config(values, policy):
     if isinstance(out.get("announcements"), list):
         out["announcements"] = [a for a in out["announcements"]
                                 if isinstance(a, dict) and keep(a.get("source"), "announcement")]
+    if isinstance(out.get("queue"), list):
+        out["queue"] = [t for t in out["queue"] if isinstance(t, dict) and t.get("source") and
+                        keep(t.get("source"), "song")]
     if "fallback_folder" in out and out["fallback_folder"] and not keep(out["fallback_folder"], "fallback folder"):
         del out["fallback_folder"]
     if isinstance(out.get("stream_low_links"), dict):

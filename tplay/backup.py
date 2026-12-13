@@ -22,10 +22,13 @@ def make(settings_dir, reason="daily", now=None):
     if not os.path.isfile(source):
         return None
     now = now or dt.datetime.now()
-    os.makedirs(folder(settings_dir), exist_ok=True)
+    from .settings import private_dir
+    private_dir(folder(settings_dir))
     name = "settings-%s-%s.json" % (now.strftime("%Y%m%d-%H%M%S"), reason)
     target = os.path.join(folder(settings_dir), name)
     shutil.copy2(source, target)
+    if os.name != "nt":
+        os.chmod(target, 0o600)               # holds the network key, PINs and tokens: this user only
     prune(settings_dir, now)
     return target
 

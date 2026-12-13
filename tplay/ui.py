@@ -2220,7 +2220,8 @@ class MainWindow(QtWidgets.QMainWindow):
         pins = (lambda: {s["staff_pin"]: "staff", s["manager_pin"]: "manager"}) if phone else None
         try:
             self.control = netcontrol.ControlServer(s["network_key"] if zone_control else "", self.control_status,
-                                                    self.control_command, pins=pins)
+                                                    self.control_command, pins=pins, host=s["control_bind"].strip(),
+                                                    remote_command=self.remote_command, alert=self.remote_alert)
         except OSError as error:
             self.statusBar().showMessage("Zone control could not start: %s" % error, 15000)
             return
@@ -2228,12 +2229,33 @@ class MainWindow(QtWidgets.QMainWindow):
             self.announce()
             self.announce_timer.start(5000)
 
+    def remote_alert(self, text):
+        """The phone remote was locked because of many wrong PINs (called from the server's thread)."""
+        from . import applog
+        applog.write(text)
+        if self.control:
+            self.control.bridge.post(lambda: self.statusBar().showMessage(text, 60000))
+
+    def remote_command(self, action, value=None):
+        """A command from the phone remote. A manager can only start what this zone already offers: a stream in
+        its streams list, an announcement set up here, a saved playlist - never a link or a file typed on a phone."""
+        if action == "play_stream":
+            if str(value) not in [url for url, _name in self.control_status()["streams"]]:
+                raise PermissionError("The phone remote can only start a stream this zone already lists.")
+        elif action == "announce":
+            known = {x for item in sc.clean_announcements(self.settings["announcements"])
+                     for x in (item["id"], item["name"], str(item["id"]))}
+            if value not in known:
+                raise PermissionError("The phone remote can only play announcements set up on this computer.")
+        return self.control_command(action, value)
+
     def remote_link(self):
         """The address phones open for the phone remote, or "" when it is off."""
         if not (self.control and self.control.pins):
             return ""
         from . import netcontrol
-        return "http://%s:%d/" % (netcontrol.local_address(), self.control.port)
+        bound = self.settings["control_bind"].strip()
+        return "http://%s:%d/" % (bound if bound and bound != "0.0.0.0" else netcontrol.local_address(), self.control.port)
 
     def announce(self):
         if self.control:
@@ -2869,6 +2891,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.zone = settings["zone_name"]
         self.control_on = QtWidgets.QCheckBox()
         self.control_on.setChecked(settings["control_on"])
+        self.control_bind = QtWidgets.QLineEdit(settings["control_bind"])
+        self.control_bind.setPlaceholderText("All network cards")
+        self.control_bind.setMaximumWidth(260)
+        self.allow_private = QtWidgets.QCheckBox()
+        self.allow_private.setChecked(settings["allow_private_streams"])
         from . import business
         self.business_text = label("", "soft", word_wrap=True)
         change_business = text_button("Change…")
@@ -2995,7 +3022,7 @@ class SettingsDialog(QtWidgets.QDialog):
         digits = QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"\d{0,8}"))
         self.staff_pin = QtWidgets.QLineEdit(settings["staff_pin"])
         self.manager_pin = QtWidgets.QLineEdit(settings["manager_pin"])
-        for field, hint in ((self.staff_pin, "4–8 digits"), (self.manager_pin, "4–8 digits, different")):
+        for field, hint in ((self.staff_pin, "6–8 digits"), (self.manager_pin, "6–8 digits, different")):
             field.setValidator(digits)
             field.setPlaceholderText(hint)
             field.setFixedWidth(160)
@@ -3145,6 +3172,13 @@ class SettingsDialog(QtWidgets.QDialog):
                            note="They can see what plays here and change music and volume, with the network key."),
                        row("Network key", self.network_key, new_key,
                            note="Use the same key on every T-Play computer of your business. Keep it private."),
+                       row("Listen only on this address", self.control_bind,
+                           note="Zone control and the phone remote listen on every network card. To keep them off a "
+                                "guest network, type this computer's address on the business network (for example "
+                                "192.168.1.20). Leave empty for all. Press Done, then they restart."),
+                       row("Let Talio and other controllers start streams from this network", self.allow_private,
+                           note="Off: they can only start internet streams. Streams you set up on this computer "
+                                "yourself always keep working."),
                        row("Warn me when a zone goes silent", self.zone_alerts,
                            note="On the computer you control zones from: a warning when a zone has been offline, "
                                 "reconnecting or silent during its schedule for 3 minutes."),
@@ -3455,11 +3489,14 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not save the file: %s" % error)
             return
         QtWidgets.QMessageBox.information(self, APP_NAME, "Settings saved to %s.\n\nThe file holds your network "
-                                          "key: keep it private." % path)
+                                          "key (not the PINs, passwords or tokens): keep it private." % path)
 
     def import_settings(self):
         import json
-        from .settings import NOT_EXPORTED
+        from . import backup
+        from .settings import NEVER_IMPORTED, NOT_EXPORTED, accepts
+        from .sources import SourcePolicy
+        from .talio import clean_config_report, secure
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import settings", os.path.expanduser("~"),
                                                         "T-Play settings (*.json)")
         if not path:
@@ -3476,12 +3513,44 @@ class SettingsDialog(QtWidgets.QDialog):
                 self, APP_NAME, "Replace this computer's playlists, schedule and settings with the ones in the "
                 "file?") != QtWidgets.QMessageBox.Yes:
             return
-        from . import backup
+        # What decides who may control this computer or where it reports to is asked about separately.
+        guarded = {k: v for k, v in data.items() if k in NEVER_IMPORTED and accepts(k, v) and v != self.settings[k]}
+        if "talio_url" in guarded:
+            guarded["talio_url"] = secure(guarded["talio_url"])
+        use_guarded = False
+        if guarded:
+            names = {"talio_url": "the Talio address (%s)" % guarded.get("talio_url", ""), "talio_on": "Talio on or off",
+                     "control_on": "zone control", "control_bind": "the network card for zone control",
+                     "network_key": "the network key", "remote_on": "the phone remote",
+                     "staff_pin": "the staff PIN", "manager_pin": "the manager PIN",
+                     "allow_private_streams": "streams from this network",
+                     "start_at_login": "starting with the computer"}
+            lines = [names.get(k, "the mail server settings") for k in guarded]
+            use_guarded = QtWidgets.QMessageBox.question(
+                self, APP_NAME, "The file also changes what can control this computer or where it reports to:\n\n"
+                "• %s\n\nChange these too? Say No unless you made this file yourself." % "\n• ".join(
+                    dict.fromkeys(lines)), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No) == QtWidgets.QMessageBox.Yes
         self.settings.save()
         backup.make(self.settings.directory, "before-import")
-        taken = self.settings.update({k: v for k, v in data.items() if k not in NOT_EXPORTED})
+        values, refused = clean_config_report({k: v for k, v in data.items()
+                                               if k not in NOT_EXPORTED and k not in NEVER_IMPORTED},
+                                              SourcePolicy.for_import())
+        if isinstance(values.get("queue"), list):
+            values["queue"] = [t for t in values["queue"] if isinstance(t, dict) and t.get("source")]
+        taken = self.settings.update(values)
+        if use_guarded:
+            old_url = self.settings["talio_url"]
+            taken += self.settings.update(guarded)
+            if self.settings["talio_url"] != old_url:        # the old device key is not sent to another address
+                self.settings["talio_token"] = self.settings["talio_join_code"] = ""
+                self.settings["talio_config_version"] = ""
         self.settings.save()
         self.imported = bool(taken)
+        if refused:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "%d item(s) in the file were left out because they point at network shares, "
+                "this computer's own network or links T-Play does not play: %s" % (len(refused), "; ".join(refused[:3])))
         QtWidgets.QDialog.accept(self)      # close without saving the form over the imported values
 
     def make_key(self):
@@ -3518,8 +3587,8 @@ class SettingsDialog(QtWidgets.QDialog):
             problem = ""
             if not (staff or manager):
                 problem = "Set a staff PIN or a manager PIN for the phone remote."
-            elif any(pin and len(pin) < 4 for pin in (staff, manager)):
-                problem = "PINs need at least 4 digits."
+            elif any(pin and len(pin) < 6 for pin in (staff, manager)):
+                problem = "PINs need at least 6 digits (a 4-digit PIN can be guessed on a busy network)."
             elif staff and staff == manager:
                 problem = "The staff and manager PINs must be different."
             if problem:
@@ -3577,6 +3646,8 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.information(self, APP_NAME, "A network key was made for you: %s\n\nType the same "
                                               "key on your other T-Play computers (Settings → Zone control)." % key)
         s["control_on"] = self.control_on.isChecked()
+        s["control_bind"] = self.control_bind.text().strip()
+        s["allow_private_streams"] = self.allow_private.isChecked()
         s["network_key"] = key
         s["zone_alerts"] = self.zone_alerts.isChecked()
         s.update(self.chat_values())

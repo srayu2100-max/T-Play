@@ -90,7 +90,8 @@ def _read_machine_id():
 
 def computer_key(folder):
     """This computer's key for the recordings in folder (made the first time)."""
-    os.makedirs(folder, exist_ok=True)
+    from .settings import harden_file, open_private, private_dir
+    private_dir(folder)
     path = os.path.join(folder, "key")
     try:
         with open(path, "rb") as f:
@@ -99,8 +100,10 @@ def computer_key(folder):
         secret = b""
     if len(secret) != 32:
         secret = secrets.token_bytes(32)
-        with open(path, "wb") as f:
+        with open_private(path, "wb") as f:
             f.write(secret)
+    else:
+        harden_file(path)
     return hashlib.blake2b(secret + _machine_id(), digest_size=32, person=b"T-Play backup").digest()
 
 
