@@ -471,6 +471,13 @@ def write_marker(base_dir, folder, ident, data, clock=time.time):
     _private_write(path, json.dumps(dict(data, at=clock())))
 
 
+def remove_marker(base_dir, folder, ident):
+    try:
+        os.remove(os.path.join(shared_folder(base_dir), folder, ident + ".json"))
+    except OSError:
+        pass
+
+
 def read_markers(base_dir, folder, clock=time.time, max_age=REMEMBER_S):
     """{id: data} of the markers in a shared folder ("ended", "allclear"); old ones are removed."""
     path = os.path.join(shared_folder(base_dir), folder)

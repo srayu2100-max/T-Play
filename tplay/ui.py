@@ -21,6 +21,7 @@ from PySide6.QtCore import Qt
 from . import APP_NAME, AUTHOR, CONTACT, DISCLAIMER, LICENCE, SUITE, __version__, autostart, icy, updater, zones
 from . import schedule as sc
 from .cache import Cache, Downloader
+from .emergency_ui import MUSIC_ACTIONS, REFUSED_TEXT
 from .settings import PLAN_KEYS
 from .playlist import Track, is_downloadable, is_url, load_source, network_link, scan_folder, title_from
 from .widgets import (ACCENT, BG, MUTED, PLAYING_ROLE, SOFT, TEXT, ArtTile, RowDelegate, SeekBar, app_font, icon, icon_button, label,
@@ -132,7 +133,7 @@ class Signals(QtCore.QObject):
 class MainWindow(QtWidgets.QMainWindow):
     PAGE_SONGS, PAGE_ALBUMS, PAGE_ARTISTS, PAGE_SCHEDULE, PAGE_ZONES = range(5)
 
-    def __init__(self, settings, player, autoplay=False):
+    def __init__(self, settings, player, autoplay=False, emergency_player_factory=None, emergency_screens=None):
         super().__init__()
         self.settings = settings
         self.player = player
@@ -211,6 +212,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.announce_timer.timeout.connect(self.announce)
 
         self.zone = settings["zone_name"]
+        # The emergency announcement (not a certified fire alarm): it can stop the music from anywhere below.
+        from .emergency_ui import EmergencyController
+        self.emergency = EmergencyController(self, screens=emergency_screens, player_factory=emergency_player_factory)
         self.setWindowTitle("%s — %s" % (APP_NAME, self.zone) if self.zone else APP_NAME)
         self.setWindowIcon(app_icon())
         self.setFont(app_font())
@@ -224,6 +228,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.loudness = Analyzer(settings.directory, self)
         self.loudness.measured.connect(self.on_loudness)
         self._build()
+        self.emergency_action = QtGui.QAction("Emergency…", self)         # Ctrl+Shift+E (Cmd+Shift+E on macOS)
+        self.emergency_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+E"))
+        self.emergency_action.setShortcutContext(Qt.WindowShortcut)
+        self.emergency_action.triggered.connect(self.open_emergency)             # opens the panel; never sends by itself
+        self.addAction(self.emergency_action)
         self.apply_limits()
         self.player.set_volume(settings["volume"])
         self.apply_output()
@@ -338,7 +347,15 @@ class MainWindow(QtWidgets.QMainWindow):
             button = text_button(text, name="link")
             button.clicked.connect(slot)
             links.append(button)
-        bar = frame("header", hbox(name, None, *links, search, spacing=4, margins=(16, 4, 16, 4)))
+        self.emergency_button = text_button("Emergency")
+        self.emergency_button.setObjectName("emergencyButton")
+        self.emergency_button.setToolTip("Send an emergency message (Ctrl+Shift+E). Not a certified fire alarm.")
+        self.emergency_button.setAccessibleName("Emergency")
+        self.emergency_button.setStyleSheet("QPushButton#emergencyButton { background: #b71c1c; color: #ffffff; font-weight: 700; "
+                                            "border: 0; border-radius: 6px; padding: 6px 14px; min-height: 22px; }"
+                                            "QPushButton#emergencyButton:hover { background: #d32f2f; }")
+        self.emergency_button.clicked.connect(self.open_emergency)
+        bar = frame("header", hbox(name, None, *links, search, self.emergency_button, spacing=4, margins=(16, 4, 16, 4)))
         return bar
 
     def _section(self, text):
@@ -672,6 +689,7 @@ class MainWindow(QtWidgets.QMainWindow):
         menu.addAction("Next", lambda: self.next_track(auto=False))
         menu.addAction("Previous", self.previous_track)
         menu.addSeparator()
+        menu.addAction("Emergency…", self.open_emergency)
         menu.addAction("Show T-Play", self.show_window)
         menu.addAction("Quit", self.quit)
         self.tray_menu = menu
@@ -688,7 +706,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def open_emergency(self):
+        """The Emergency panel (button, tray menu, Ctrl+Shift+E). Opening it never sends anything."""
+        return self.emergency.open_panel()
+
     def quit(self):
+        if self.emergency.active() and not getattr(self, "force_quit", False):
+            self.statusBar().showMessage("An emergency message is active: T-Play will not close until the All clear "
+                                         "(or End here).", 15000)
+            return
         self.quitting = True
         self.close()
         QtWidgets.QApplication.quit()
@@ -1281,7 +1307,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if playing and self.settings["keep_awake"] and not os.environ.get("TPLAY_NO_AWAKE"):
             self.awake_off.stop()
             self.awake.set(True)
-        elif self.awake.on and not self.awake_off.isActive():
+        elif self.awake.on and not self.awake_off.isActive() and not self.emergency.blocking():
             self.awake_off.start()
         for button in (self.play_button, self.np_play):
             set_play_state(button, playing)
@@ -1304,6 +1330,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def play_index(self, index, fade=False, reason="by hand"):
         if not self.queue:
+            return
+        if self.emergency.blocking():             # music stays off during an emergency message
+            self.active = False
             return
         self.retry_timer.stop()
         was_live = self.active and bool(self.queue) and 0 <= self.current < len(self.queue) and \
@@ -1410,6 +1439,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def run_announcements(self):
         """Play the announcements whose time has come (not while the venue is closed)."""
+        if self.emergency.blocking():
+            return
         now = self.clock()
         since, self.announce_checked = self.announce_checked, now
         if now < since or (now - since).total_seconds() > 120:
@@ -1439,7 +1470,7 @@ class MainWindow(QtWidgets.QMainWindow):
         raise ValueError("No announcement called %s." % value)
 
     def play_announcement(self, item):
-        if not hasattr(self.player, "announce"):
+        if not hasattr(self.player, "announce") or self.emergency.blocking():
             return False
         ok = self.player.announce(item["source"], self.settings["announce_duck"])
         if ok:
@@ -1706,6 +1737,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def retry_stream(self):
         """A live stream dropped or would not connect: try the same stream again, waiting longer each time."""
+        if self.emergency.blocking():
+            return
         if self.on_delay:                    # our own delayed stream stopped: should not happen; play it directly
             from . import applog
             applog.write("delay mode stopped (%s); playing the stream directly for 5 minutes" % self.player.error_text())
@@ -1804,6 +1837,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.play_index((self.current - 1) % len(self.queue))
 
     def toggle_play(self):
+        if self.emergency.blocking():
+            self.statusBar().showMessage(REFUSED_TEXT, 10000)
+            return
         if not self.queue:
             return
         if self.retry_timer.isActive():
@@ -1888,6 +1924,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def restore_from_fallback(self):
         """Go back to the queue that was replaced by the fallback folder (a failed queue, or quiet closing music)."""
+        if self.emergency.blocking():
+            return
         held = self.fallback_of
         if not held or not held[0]:
             self.on_fallback = False
@@ -2082,6 +2120,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def run_schedule(self, force=False):
         """Play what the schedule says should play now (checked every 15 seconds)."""
+        if self.emergency.blocking():
+            return
         if not self.settings["schedule_on"]:
             self.scheduled_key = None
             return
@@ -2171,6 +2211,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def close_for_now(self):
         """Closing time: silence, or quiet music from the fallback folder."""
+        if self.emergency.blocking():
+            return
         self.retry_timer.stop()
         folder = self.settings["fallback_folder"]
         if self.settings["closed_mode"] == "quiet" and folder and os.path.isdir(folder) and scan_folder(folder):
@@ -2273,7 +2315,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def control_status(self):
         """What this zone is doing, for zone controllers."""
         track, title, artist = self.current_text()
-        if self.retry_timer.isActive():
+        if self.emergency.blocking():
+            state = "emergency"
+        elif self.retry_timer.isActive():
             state = "reconnecting"
         elif self.active and self.player.is_playing():
             state = "playing"
@@ -2296,10 +2340,31 @@ class MainWindow(QtWidgets.QMainWindow):
                 "shuffle": bool(self.settings["shuffle"]), "repeat": bool(self.settings["repeat"]),
                 "schedule": self.schedule_summary(),
                 "playlists": sorted(self.saved_playlists(), key=str.lower),
-                "streams": [[url, name] for url, name in streams.items()]}
+                "streams": [[url, name] for url, name in streams.items()],
+                "emergency_banner": self.emergency.remote_view()}
 
     def control_command(self, action, value=None):
         """Carry out a command from a zone controller, then report the new status."""
+        if action in MUSIC_ACTIONS and self.emergency.blocking():
+            raise PermissionError(REFUSED_TEXT)
+        if action == "emergency_start":
+            if not isinstance(value, dict):
+                raise ValueError("No alert sent.")
+            value = dict(value)
+            relayed = bool(value.pop("relayed", False))
+            value.pop("_role", None)
+            self.emergency.receive(value, relayed=relayed)
+            return self.emergency.status()
+        elif action == "emergency_clear":
+            if not isinstance(value, dict):
+                raise ValueError("No All clear sent.")
+            value = dict(value)
+            value.pop("relayed", None)
+            value.pop("_role", None)
+            self.emergency.receive_clear(value)
+            return self.emergency.status()
+        elif action == "emergency_status":
+            return self.emergency.status()
         if action == "play":
             if not self.active:
                 self.play_index(self.current)
@@ -2449,6 +2514,7 @@ class MainWindow(QtWidgets.QMainWindow):
         status["awake"] = {"on": bool(self.awake.on), "error": self.awake.last_error}
         status["download_error"] = self.downloader.last_error
         status["blocked"] = list(self.talio_refused)          # what Talio asked for that this computer did not allow
+        status["emergency"] = self.emergency.status()
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -2531,6 +2597,9 @@ class MainWindow(QtWidgets.QMainWindow):
         update = self.pending_update
         if update is None:
             return
+        if self.emergency.blocking():             # never restart T-Play in the middle of an emergency message
+            self.statusBar().showMessage("The update waits until the emergency message is over.", 15000)
+            return
         if not updater.install_kind():
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(update.page))
             return
@@ -2592,6 +2661,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_update_ready(self, path, error):
         self.update_progress.hide()
+        if not error and self.emergency.blocking():
+            self.updating = False
+            self.update_action.setEnabled(True)
+            self.update_text.setText("T-Play %s is downloaded. Press Update now after the emergency message is over."
+                                     % (self.pending_update.version if self.pending_update else ""))
+            return
         if error:
             from . import applog
             applog.write("update download failed: %s" % error)
@@ -2627,6 +2702,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.quit()
 
     def closeEvent(self, event):
+        if self.emergency.active() and not self.quitting and not getattr(QtGui.QGuiApplication.instance(), "isSavingSession", lambda: False)():
+            event.ignore()                        # not while an emergency message is on (the OS can still force it)
+            return
         if self.tray and not self.quitting:
             # Closing the window keeps the music playing; Quit is in the tray menu.
             self.save_queue()
@@ -3309,12 +3387,15 @@ class SettingsDialog(QtWidgets.QDialog):
         done.setDefault(True)
         # Pages with a menu on the left, each about one thing (owner, 8 Dec 2026: "the app settings are very messy,
         # not organised"). Every setting is still here; Done saves them all, from every page.
+        from .emergency_ui import EmergencySettingsPage
+        self.emergency_page = EmergencySettingsPage(settings, getattr(parent, "emergency", None))
         pages = [
             ("General", "Business, starting with the computer, updates", [business_box, body, updates]),
             ("Sound", "Output, playback, room noise", [sound, playback, room]),
             ("Streams & offline", "Saving songs, recording streams, delay mode, quality", [offline, stream_backup]),
             ("Zones & remote", "Zones on this computer, control, phone remote, Talio", [zone_box, control, phone, talio_box]),
             ("Alerts", "E-mail, LINE and Telegram", [email, chats]),
+            ("Emergency", "Stop the music and show a message on T-Play computers", [self.emergency_page]),
             ("Backups", "Save and restore the settings", [backup]),
         ]
         self.pages = QtWidgets.QStackedWidget()
@@ -3638,7 +3719,18 @@ class SettingsDialog(QtWidgets.QDialog):
             if problem:
                 QtWidgets.QMessageBox.warning(self, APP_NAME, problem)
                 return
-        s["remote_on"], s["staff_pin"], s["manager_pin"] = self.remote_on.isChecked(), staff, manager
+        epin = self.emergency_page.pin.text().strip()
+        if epin and epin in (staff, manager):
+            self.show_page("Emergency")
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "The emergency PIN must be different from the staff and manager PINs.")
+            return
+        s["staff_pin"], s["manager_pin"] = staff, manager         # (apply() below compares the emergency PIN with them)
+        problem = self.emergency_page.apply()
+        if problem:
+            self.show_page("Emergency")
+            QtWidgets.QMessageBox.warning(self, APP_NAME, problem)
+            return
+        s["remote_on"] = self.remote_on.isChecked()
         s["noise_on"], s["noise_range"] = self.noise_on.isChecked(), self.noise_range.value()
         s["stream_backup_on"], s["stream_backup_minutes"] = self.backup_on.isChecked(), self.backup_hours.value()
         s["stream_delay_on"], s["stream_delay_minutes"] = self.delay_on.isChecked(), self.delay_minutes.value()
