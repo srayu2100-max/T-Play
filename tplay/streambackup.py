@@ -28,13 +28,14 @@ from urllib.parse import urlparse
 
 from PySide6 import QtCore
 
-from .net import stream_connection
+from .net import redirect_target, stream_connection
 from .playlist import USER_AGENT
 
 SEGMENT_S = 60                  # one piece = 1 minute (short, so delay mode can stay only a few minutes behind)
 MAGIC = b"TPB1"
 SCHEME = "tplay-backup:"        # how a recorded piece appears in the queue
 MAX_META_INTERVAL = 256 * 1024
+MAX_REDIRECTS = 5               # redirects followed for one connection (smooth.py does the same)
 MAX_NON_AUDIO = 5               # answers in a row that are not audio before a stream is given up
 SUFFIX = ".tpb"
 
@@ -358,7 +359,7 @@ class Recorder(QtCore.QObject):
             stop.wait(wait)
             wait = min(60, wait * 2)
 
-    def _record_once(self, url, key, folder, stop):
+    def _record_once(self, url, key, folder, stop, hops=0):
         parts = urlparse(url)
         path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
         conn = stream_connection(parts)
@@ -367,7 +368,10 @@ class Recorder(QtCore.QObject):
             response = conn.getresponse()
             if response.status in (301, 302, 303, 307, 308) and response.getheader("location"):
                 conn.close()
-                return self._record_once(response.getheader("location"), key, folder, stop)
+                if hops >= MAX_REDIRECTS:
+                    raise OSError("too many redirects")
+                return self._record_once(redirect_target(url, response.getheader("location")), key, folder, stop,
+                                         hops + 1)
             if response.status != 200:
                 raise OSError("stream answered %d" % response.status)
             mime = (response.getheader("content-type") or "audio/mpeg").split(";")[0].strip().lower()

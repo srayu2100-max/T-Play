@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtNetwork, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import business, netcontrol
+from .mailer import one_line
 from .widgets import ACCENT, BG, MUTED, SOFT, icon, icon_button, label, play_button, set_play_state, \
     text_button
 
@@ -322,7 +323,7 @@ class ZonesPage(QtWidgets.QWidget):
                 continue      # this computer's own zone, already known by its network address
             entry = self.zones.setdefault(address, {"status": None, "error": "", "seen": 0, "remote": False})
             entry["seen"] = time.time()
-            self.names[address] = info.get("zone", "")
+            self.names[address] = one_line(info.get("zone", ""), 60)
             if address not in self.cards:
                 self.ask(address)
                 self.refresh()
@@ -375,7 +376,7 @@ class ZonesPage(QtWidgets.QWidget):
         if status is not None:
             entry["seen"] = time.time()
             entry["outlet"] = status.get("outlet", "")
-            self.names[address] = status.get("zone", "")
+            self.names[address] = one_line(status.get("zone", ""), 60)
         self.check_alert(address)
         if self.active:
             self.refresh()
@@ -398,7 +399,7 @@ class ZonesPage(QtWidgets.QWidget):
 
     def zone_name(self, address):
         status = self.zones.get(address, {}).get("status") or {}
-        name = status.get("zone") or self.names.get(address) or address
+        name = one_line(status.get("zone"), 60) or self.names.get(address) or address
         outlet = self.outlet_of(address) if address in self.zones else ""
         return "%s (%s)" % (name, outlet) if outlet and outlet != name else name
 
@@ -486,7 +487,7 @@ class ZonesPage(QtWidgets.QWidget):
 
     def current_alerts(self):
         """Warnings now showing, for Talio: [{"zone", "outlet", "problem", "since"}]."""
-        return [{"zone": (e.get("status") or {}).get("zone") or self.names.get(a) or a, "outlet": self.outlet_of(a),
+        return [{"zone": one_line((e.get("status") or {}).get("zone"), 60) or self.names.get(a) or a, "outlet": self.outlet_of(a),
                  "problem": e["problem"], "since": int(e.get("since", 0))}
                 for a, e in sorted(self.zones.items()) if e.get("alerted") and e.get("problem")]
 
@@ -542,7 +543,7 @@ class ZonesPage(QtWidgets.QWidget):
         entry = self.zones[address]
         status = entry["status"] or {}
         if status.get("outlet") or entry.get("outlet"):
-            return status.get("outlet") or entry["outlet"]
+            return one_line(status.get("outlet") or entry["outlet"], 60)
         return "Added by address" if entry["remote"] else "This network"
 
     def visible_addresses(self):

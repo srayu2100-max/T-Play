@@ -22,6 +22,17 @@ def ssl_context():
     return _context
 
 
+def redirect_target(url, location):
+    """The address a "Location:" header leads to from `url`: relative links ("/real", "next?x=1") are completed, and
+    only http and https are followed (never file:, ftp: and the like). Raises OSError otherwise."""
+    from urllib.parse import urljoin, urlparse
+    target = urljoin(url, (location or "").strip())
+    parts = urlparse(target)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise OSError("the stream redirected to something that is not a web address")
+    return target
+
+
 # ---- Shoutcast "ICY 200 OK" ---------------------------------------------------------------------------------------
 # Shoutcast v1 (and v2 in legacy mode) starts its answer with "ICY 200 OK" instead of "HTTP/1.x 200". Python's
 # http.client rejects that line (BadStatusLine); FFmpeg accepts it. T-Play's own readers use these classes.

@@ -61,6 +61,48 @@ def instance_name(folder):
     return "t-play-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
+def _ours(path):
+    """True for a folder that belongs to this user and that no other user can add files to."""
+    try:
+        info = os.stat(path)
+        return os.path.isdir(path) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
+    except (OSError, AttributeError):
+        return False
+
+
+def socket_name(folder):
+    """What the single-copy socket of a settings folder is called. On Linux and macOS it is a file in a folder only
+    this user can write to (the runtime folder, the settings folder or a private folder in the temporary folder),
+    so another user of the computer cannot make the socket first and stop T-Play from ever starting. On Windows,
+    and where no safe folder exists, it is a plain name."""
+    name = instance_name(folder)
+    if sys.platform == "win32":
+        return name
+    import tempfile
+    bases = [os.environ.get("XDG_RUNTIME_DIR") or "", os.path.abspath(folder),
+             os.path.join(tempfile.gettempdir(), "t-play-%d" % os.geteuid())]
+    for base in bases:
+        if base == bases[2] and not os.path.exists(base):
+            try:
+                os.mkdir(base, 0o700)
+            except OSError:
+                continue
+        path = os.path.join(base, name + ".sock")
+        if base and _ours(base) and len(path.encode("utf-8")) < 100:        # unix socket paths are short
+            return path
+    return name
+
+
+def foreign_socket(name):
+    """True when the socket file already there belongs to another user (it is then neither used nor trusted)."""
+    if sys.platform == "win32" or os.sep not in name:
+        return False
+    try:
+        return os.lstat(name).st_uid != os.geteuid()
+    except OSError:
+        return False
+
+
 def launch_command(zone="", extra=()):
     if getattr(sys, "frozen", False):
         command = [sys.executable]
@@ -81,8 +123,11 @@ def send(folder, message, timeout_ms=800):
     """Send "show", "quit" or "ping" to the T-Play running on a settings folder. True if one was running.
     Waits until that copy has read the message (it then hangs up), so nothing is lost on any system."""
     from PySide6 import QtNetwork
+    name = socket_name(folder)
+    if foreign_socket(name):
+        return False
     socket = QtNetwork.QLocalSocket()
-    socket.connectToServer(instance_name(folder))
+    socket.connectToServer(name)
     if not socket.waitForConnected(timeout_ms):
         return False
     socket.write((message + "\n").encode("utf-8"))
