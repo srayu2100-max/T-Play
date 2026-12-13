@@ -446,3 +446,45 @@ def test_the_inputs_section_keeps_keys_secret_and_saves_what_was_edited(qapp, tm
         assert "emergency_trigger_keys" in NOT_EXPORTED and "emergency_inputs" in NOT_EXPORTED
     finally:
         done(win)
+
+
+def test_the_udp_listener_survives_what_windows_raises_for_an_oversized_datagram():
+    """Windows raises WSAEMSGSIZE (10040) when a datagram is bigger than the buffer, where Linux and macOS truncate it. That
+    used to end the listener thread, so one oversized packet switched the UDP trigger off."""
+    import socket as socket_module
+    import threading as threading_module
+
+    class WinError(OSError):
+        winerror = 10040
+
+    rejected = threading_module.Event()
+    listener = ei.UdpListener("127.0.0.1", 0, gate=None, on_event=lambda *a: None)
+    real_sock = listener.sock
+    answers = [WinError(10040, "message too long"), ConnectionResetError(10054, "reset"), socket_module.timeout()]
+
+    class FakeSock:
+        def recvfrom(self, size):
+            if answers:
+                raise answers.pop(0)
+            rejected.set()
+            raise socket_module.timeout()
+
+        def fileno(self):
+            return 5
+
+        def close(self):
+            pass
+
+    listener.stopped = True                       # stop the real thread, then run the loop here with the fake socket
+    listener.thread.join(2)
+    real_sock.close()
+    listener.stopped = False
+    listener.sock = FakeSock()
+    seen = []
+    listener.handle = lambda data, ip: seen.append(len(data))
+    thread = threading_module.Thread(target=listener.run, daemon=True)
+    thread.start()
+    assert rejected.wait(3)                       # it went on after both errors
+    listener.stopped = True
+    thread.join(2)
+    assert seen == [ei.MAX_DATAGRAM + 1]

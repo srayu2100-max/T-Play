@@ -157,7 +157,17 @@ class UdpListener:
                 data, address = self.sock.recvfrom(MAX_DATAGRAM + 1)
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as error:
+                if self.stopped or self.sock.fileno() == -1:
+                    return
+                # Windows raises instead of truncating: WSAEMSGSIZE (10040) for a datagram bigger than the buffer, and
+                # WSAECONNRESET (10054) after an ICMP error. Neither may end the listener, or one oversized packet from
+                # anyone on the network would switch the trigger off. The oversized one counts as rejected.
+                if getattr(error, "winerror", None) == 10040:
+                    self.handle(b"x" * (MAX_DATAGRAM + 1), "")
+                    continue
+                if isinstance(error, ConnectionResetError) or getattr(error, "winerror", None) in (10054, 10040):
+                    continue
                 return
             self.handle(data, address[0])
 
