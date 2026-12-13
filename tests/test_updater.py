@@ -336,31 +336,43 @@ def test_the_mac_helper_keeps_gatekeepers_checks(tmp_path):
     assert "installed" in out and marker == "new"
 
 
-def test_windows_installer_must_carry_the_same_publishers_signature():
+def test_the_install_scope_comes_from_the_uninstall_entry_not_from_the_folder():
+    exe = "/home/u/Apps/T-Play/T-Play.exe"
+    here = os.path.dirname(exe)
+    entries = lambda hkcu=None, hklm=None: (lambda hive: {"HKCU": hkcu, "HKLM": hklm}[hive])      # noqa: E731
+    # A per-user install in a folder of the user's choosing (not AppData\Local): still per-user, no admin needed.
+    assert updater.windows_install_scope(exe, entries(hkcu=here), can_write=lambda f: False, is_admin=False) == "/CURRENTUSER"
+    # An all-users install: an administrator is needed, otherwise /ALLUSERS.
+    with pytest.raises(updater.NeedsAdministrator, match="administrator"):
+        updater.windows_install_scope(exe, entries(hklm=here), can_write=lambda f: True, is_admin=False)
+    assert updater.windows_install_scope(exe, entries(hklm=here), is_admin=True) == "/ALLUSERS"
+    # No entry (a copy that was moved): a folder the user can write to is theirs; one they cannot needs an administrator.
+    assert updater.windows_install_scope(exe, entries(), can_write=lambda f: True, is_admin=False) == "/CURRENTUSER"
+    with pytest.raises(updater.NeedsAdministrator):
+        updater.windows_install_scope(exe, entries(), can_write=lambda f: False, is_admin=False)
+    # An entry for another folder does not count.
+    assert updater.windows_install_scope(exe, entries(hkcu="/elsewhere"), can_write=lambda f: True) == "/CURRENTUSER"
+
+
+def test_the_publisher_name_is_what_counts_not_the_whole_subject():
+    assert updater.publisher('CN=Example Ltd, O=Example, L=Paris, C=FR') == "example ltd"
+    assert updater.publisher('CN="Example, Ltd", O=X') == "example, ltd"
+    assert updater.publisher("O=Only Org, C=FR") == "only org" and updater.publisher("") == ""
+
+
+def test_signer_policy():
     class Done:
         def __init__(self, text):
             self.stdout = text
 
     def runner(answers):
         return lambda command, **kw: Done(answers[command[-1]])
-    ok = runner({"T-Play.exe": "Valid\nCN=Anthropic Test", "setup.exe": "Valid\nCN=Anthropic Test"})
-    updater.check_windows_signature("setup.exe", "T-Play.exe", ok)
-    for bad in ("NotSigned\n", "HashMismatch\nCN=Anthropic Test", "Valid\nCN=Somebody Else"):
-        with pytest.raises(ValueError, match="not installed"):
-            updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "Valid\nCN=Anthropic Test",
-                                                                               "setup.exe": bad}))
-    # This copy is not signed itself: there is nothing to compare with, so it can still update.
+    old = "Valid\nCN=Example Ltd, O=Example, C=FR"
+    renewed = "Valid\nCN=Example Ltd, O=Example Holdings, L=Paris, C=FR, SERIALNUMBER=123"
+    updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": old, "setup.exe": renewed}))
+    for bad in ("Valid\nCN=Somebody Else", "NotSigned\n", "HashMismatch\nCN=Example Ltd", ""):
+        with pytest.raises(ValueError, match="by hand"):                    # signed copy, unsigned/other installer
+            updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": old, "setup.exe": bad}))
+    # Both unsigned: allowed (the digest is still required). Unsigned copy, signed installer: allowed too.
     updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "NotSigned\n", "setup.exe": "NotSigned\n"}))
-
-
-def test_a_silent_windows_update_replaces_the_same_kind_of_install():
-    mine = r"C:\Users\ana\AppData\Local\Programs\T-Play\T-Play.exe"
-    shared = r"C:\Program Files\T-Play\T-Play.exe"
-    local = r"C:\Users\ana\AppData\Local"
-    import ntpath
-    import unittest.mock as mock
-    with mock.patch.object(updater.os, "path", ntpath), mock.patch.object(updater.os, "sep", "\\"):
-        assert updater.windows_install_scope(mine, local, is_admin=False) == "/CURRENTUSER"
-        assert updater.windows_install_scope(shared, local, is_admin=True) == "/ALLUSERS"
-        with pytest.raises(ValueError, match="administrator"):
-            updater.windows_install_scope(shared, local, is_admin=False)
+    updater.check_windows_signature("setup.exe", "T-Play.exe", runner({"T-Play.exe": "NotSigned\n", "setup.exe": old}))

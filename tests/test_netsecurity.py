@@ -109,6 +109,7 @@ def test_signed_requests_are_accepted_once_and_only_while_fresh(qapp):
     address = "127.0.0.1:%d" % server.port
     try:
         def signed(method, path, body=b"", **kw):
+            kw.setdefault("target", address)
             return {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, method, path, body, **kw)}
         body = json.dumps({"action": "volume", "value": 30}).encode()
         headers = signed("POST", "/command", body)
@@ -122,13 +123,13 @@ def test_signed_requests_are_accepted_once_and_only_while_fresh(qapp):
         assert in_background(lambda: raw(address, "POST", "/command", signed("GET", "/status"), body))[0] == 401
         # Unsigned, signed with another key, the old plain key header: refused.
         assert in_background(lambda: raw(address, "GET", "/status"))[0] == 401
-        wrong = {netcontrol.AUTH_HEADER: netcontrol.sign_request("OTHER", "GET", "/status")}
+        wrong = {netcontrol.AUTH_HEADER: netcontrol.sign_request("OTHER", "GET", "/status", target=address)}
         assert in_background(lambda: raw(address, "GET", "/status", wrong))[0] == 401
         assert in_background(lambda: raw(address, "GET", "/status", {netcontrol.KEY_HEADER: KEY}))[0] == 401
         assert in_background(lambda: raw(address, "GET", "/status", {netcontrol.AUTH_HEADER: "ts=x;nonce=y;sig=z"}))[0] == 401
         # A request that is old (captured, replayed later) or from the future is refused even though never used.
         now = time.time()
-        for when in (now - 61 - netcontrol.MAX_SKEW_S, now + 61 + netcontrol.MAX_SKEW_S):
+        for when in (now - 61 - netcontrol.MAX_SKEW_S, now + 61 + netcontrol.MAX_SKEW_S):   # beyond the 5-minute window
             old = signed("GET", "/status", now=when)
             assert in_background(lambda: raw(address, "GET", "/status", old))[0] == 401
         assert calls == [("volume", 30)]
@@ -151,7 +152,7 @@ def test_replay_after_the_window_is_refused(qapp, monkeypatch):
     server = netcontrol.ControlServer(KEY, lambda: {"zone": "Lobby"}, lambda a, v: {})
     address = "127.0.0.1:%d" % server.port
     try:
-        headers = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "GET", "/status")}
+        headers = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "GET", "/status", target=address)}
         real = netcontrol._clock
         monkeypatch.setattr(netcontrol, "_clock", lambda: real() + 3600)    # an hour later: the captured request is dead
         assert in_background(lambda: raw(address, "GET", "/status", headers))[0] == 401
@@ -176,33 +177,87 @@ def make_pin_server(calls, alert=None):
     return server
 
 
-def test_wrong_pins_are_limited_across_threads_and_addresses(qapp, monkeypatch):
-    calls, alerts = [], []
+def test_wrong_pins_are_limited_per_address_and_slowed_for_everybody(qapp, monkeypatch):
+    calls, alerts, slept = [], [], []
+    monkeypatch.setattr(netcontrol, "_sleep", slept.append)
     server = make_pin_server(calls, alerts.append)
     try:
         with ThreadPoolExecutor(max_workers=50) as pool:
             list(pool.map(lambda i: server.check_pin("10.0.0.1", "%06d" % i), range(200)))
         assert len(calls) <= netcontrol.PIN_TRIES_PER_ADDRESS         # one address: 5 per minute, even in parallel
+        assert server.check_pin("10.0.0.1", "123456") is None          # that address waits ...
+        assert server.check_pin("10.0.0.2", "123456") == "staff"       # ... and nobody else is locked out by it
         del calls[:]
-        server.failures.clear()
-        for i in range(100):                                          # 30 addresses, one guess each in turn
+        for i in range(100):                                          # 30 addresses guessing, one try each in turn
             server.check_pin("10.1.%d.%d" % (i % 30, i // 30), "%06d" % (i + 1000))
-        assert len(calls) <= netcontrol.PIN_TRIES_ALL                 # then the whole remote is locked
-        assert alerts and "locked" in alerts[0]
-        locked_calls = len(calls)
-        assert server.check_pin("10.9.9.9", "123456") is None          # even the right PIN waits during the lock
-        assert len(calls) == locked_calls
-        real = netcontrol._clock
-        monkeypatch.setattr(netcontrol, "_clock", lambda: real() + 61)
-        assert server.check_pin("10.9.9.9", "123456") == "staff"       # the lock ends
-        monkeypatch.setattr(netcontrol, "_clock", lambda: real() + 61 + 200)
-        for i in range(25):
-            server.check_pin("10.7.0.%d" % i, "000%03d" % i)
-        assert server.locked_until > real() + 61 + 200 + 100            # the second lock is longer
+        assert len(slept) >= 70 and all(t == netcontrol.PIN_SLOWDOWN_S for t in slept)   # past the budget: one a second
+        assert alerts and "slowed" in alerts[0]
+        assert server.check_pin("10.9.9.9", "654321") == "manager"     # the staff phone still gets in (a bit slower)
         # Addresses that tried long ago are forgotten.
         server.failures.update({"1.1.%d.%d" % (i // 250, i % 250): [0] for i in range(2100)})
         server.check_pin("2.2.2.2", "x")
-        assert len(server.failures) < 100
+        assert len(server.failures) < 200
+    finally:
+        server.close()
+
+
+def test_login_must_be_json_and_from_this_page(qapp):
+    server = netcontrol.ControlServer("", dict, lambda a, v: {}, pins=lambda: {"123456": "staff"})
+    address = "127.0.0.1:%d" % server.port
+    try:
+        body = json.dumps({"pin": "000000"}).encode()
+        code = lambda headers: in_background(lambda: raw(address, "POST", "/remote/login", headers, body))[0]   # noqa: E731
+        assert code({"Content-Type": "text/plain"}) == 415            # what a web page can send to another address
+        assert code({}) == 415
+        assert code({"Content-Type": "application/json", "Origin": "https://evil.example"}) == 403
+        assert server.failures == {} and server.all_failures == []     # none of these counted as wrong PINs
+        assert code({"Content-Type": "application/json", "Origin": "http://%s" % address}) == 401
+        assert len(server.all_failures) == 1
+    finally:
+        server.close()
+
+
+def test_a_signed_request_is_only_good_for_the_zone_it_was_made_for(qapp):
+    a = netcontrol.ControlServer(KEY, lambda: {"zone": "A"}, lambda x, v: {"ok": 1})
+    b = netcontrol.ControlServer(KEY, lambda: {"zone": "B"}, lambda x, v: {"ok": 1})
+    try:
+        addr_a, addr_b = "127.0.0.1:%d" % a.port, "127.0.0.1:%d" % b.port
+        body = b'{"action": "volume", "value": 7}'
+        auth = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "POST", "/command", body, target=addr_a)}
+        assert in_background(lambda: raw(addr_b, "POST", "/command", auth, body))[0] == 401      # copied to zone B
+        assert in_background(lambda: raw(addr_a, "POST", "/command", auth, body))[0] == 200
+        # Same port number on another computer: the signed address differs from the one the connection came in on.
+        other = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "GET", "/status", target="10.9.9.9:%d" % a.port)}
+        assert in_background(lambda: raw(addr_a, "GET", "/status", dict(other, Host="10.9.9.9:%d" % a.port)))[0] == 401
+    finally:
+        a.close()
+        b.close()
+
+
+def test_a_controller_with_a_wrong_clock_still_works_and_says_so(qapp, monkeypatch):
+    server = netcontrol.ControlServer(KEY, lambda: {"zone": "Lobby"}, lambda a_, v: {"ok": 1})
+    address = "127.0.0.1:%d" % server.port
+    real = netcontrol._clock
+    try:
+        monkeypatch.setattr(netcontrol, "_local_clock", lambda: real() + 600)      # this computer is 10 minutes ahead
+        monkeypatch.setattr(netcontrol, "_offsets", {})
+        raw_clock = netcontrol._local_clock
+        # What the player itself answers to an off-clock request: a clear message, with its time.
+        headers = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "GET", "/status", target=address,
+                                                                   now=raw_clock())}
+        code, said = in_background(lambda: raw(address, "GET", "/status", headers))
+        assert code == 401 and "clock differs by 10 minutes" in said["error"] and abs(said["time"] - real()) < 5
+        assert in_background(lambda: raw(address, "GET", "/status"))[1].get("error") == "wrong network key"   # no hint to strangers
+        status = in_background(lambda: netcontrol.request(address, KEY))
+        assert status["zone"] == "Lobby" and round(status["clock_diff_s"] / 60) == 10
+        assert in_background(lambda: netcontrol.command(address, KEY, "volume", 3))["ok"] == 1
+        assert netcontrol.clock_offset(address) < -500
+        # Replays are still refused with the offset in use.
+        again = {netcontrol.AUTH_HEADER: netcontrol.sign_request(KEY, "GET", "/status", target=address,
+                                                                 now=raw_clock() + netcontrol.clock_offset(address))}
+        assert in_background(lambda: raw(address, "GET", "/status", again))[0] == 200
+        assert in_background(lambda: raw(address, "GET", "/status", again))[0] == 401
+        assert netcontrol.MAX_SKEW_S == 300
     finally:
         server.close()
 

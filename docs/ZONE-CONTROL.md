@@ -8,9 +8,15 @@
   Anyone on the network can send such a message, so an announcement **proves nothing**.
 * The **network key is never sent**. A controller asks a zone with `GET /status` or `POST /command` and adds
   `X-TPlay-Auth: ts=<unix seconds>;nonce=<24 hex>;sig=<hex>`, where
-  `sig = HMAC-SHA256(key, "TPlay1\n<METHOD>\n<path>\n<ts>\n<nonce>\n<sha256(body)>")`.
-* The player accepts a request once: the time must be within 120 seconds of its own clock, the nonce must be new
-  (kept 4 minutes), and the signature must match. A copied or changed request gets `401`.
+  `sig = HMAC-SHA256(key, "TPlay2\n<METHOD>\n<path>\n<target>\n<ts>\n<nonce>\n<sha256(body)>")`.
+* `<target>` is the address the controller used (`10.0.0.5:47810`, the `Host` header). A player refuses a request whose
+  target is not its own port and, for a numeric address, not the address the connection came in on, so a signed
+  request copied to another zone gets `401`.
+* The player accepts a request once: the time must be within 5 minutes of its own clock, the nonce must be new
+  (kept 10 minutes), and the signature must match. A copied or changed request gets `401`.
+* **Clocks:** if the signature is right but the time is off, the `401` says `clock differs by N minutes` and carries the
+  player's `time`. The controller then signs with that player's time (one more round trip) and the zone card/status bar
+  names the zone whose clock is wrong. A wrong key or a stranger gets no such hint.
 * The player's `200` answer carries `X-TPlay-Proof = HMAC-SHA256(key, "TPlay1-answer\n<nonce>\n<sha256(answer)>")`.
   The controller refuses an answer without a correct proof, so a computer that merely announced itself (and does not
   hold the key) is shown as "did not prove that it knows the network key" and gets nothing but a signed status request.
@@ -25,9 +31,11 @@
 * The page asks for the PIN once (`POST /remote/login`, `{"pin":…}`) and gets a random session token (12 hours) that it
   sends as `X-TPlay-Session` afterwards. A session ends when its PIN is changed. The `X-TPlay-PIN` header still works
   for scripts, with the same limits.
-* Wrong PINs: 5 per minute per address, 20 per minute for all addresses together. Past the second limit the whole
-  remote is locked (1, 2, 4 … minutes up to an hour; the count starts again after an hour of peace), a message is shown
-  in T-Play's window and written to the log. Phones that are already logged in keep working.
+* Wrong PINs: 5 per minute per address (that address then waits). 20 per minute from all addresses together do not
+  lock anybody out: each further try waits its turn (one a second), and a warning is shown in T-Play's window and
+  written to the log. Phones that are already logged in keep working.
+* `/remote/login` needs `Content-Type: application/json` (`415` otherwise, not counted) and, when the browser sends an
+  `Origin`, it must be this page's own address (`403`), so another web page cannot make wrong tries from a visitor's phone.
 * New PINs need 6 digits.
 * A manager can only start a stream the zone already lists and an announcement set up on that computer; links and
   files cannot be typed on a phone.
@@ -36,3 +44,17 @@
 ## Where music may come from
 
 See `tplay/sources.py` and `TALIO-API.md`: the same check covers Talio, `/command` and `/remote/command`.
+
+## Release notes for the update that brings this (0.5.5)
+
+* **Versions cannot control each other.** A computer with this update cannot control, or be controlled by, one with
+  0.5.4 or older, because the network key is no longer sent. Update every T-Play computer of the business on the same
+  day (they update themselves; check Settings › About on each).
+* **Phones sign in again** to the phone remote (the old saved PIN is not used any more).
+* **PINs need 6 to 8 digits.** A shorter PIN already saved still works until it is changed, but Settings will not save a
+  remote with a shorter one.
+* If Talio sends a stream from the venue's own network, or a music folder this computer does not use yet, T-Play leaves
+  it out (and keeps what it had): tick "Let Talio and other controllers start streams from this network" or add a song
+  from that folder to a playlist on the computer. Settings › Talio shows what was left out, and Talio gets it in
+  `status.blocked` and `results[].config_warning`.
+* Where guest Wi-Fi shares the network, set "Listen only on this address" in Settings › Zone control.

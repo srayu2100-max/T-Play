@@ -120,7 +120,7 @@ def test_set_plan_from_a_controller_drops_unsafe_sources(qapp, tmp_path):
         plan = win.control_command("set_plan", {"schedule": items})
         assert [i["id"] for i in plan["schedule"]] == [2] and plan["refused"]
         plan = win.control_command("set_plan", {"schedule": items[:1]})
-        assert plan["schedule"] == [] and plan["refused"]
+        assert [i["id"] for i in plan["schedule"]] == [2] and plan["refused"]       # not emptied by the refusal
     finally:
         win.quitting = True
         win.control.close()
@@ -151,6 +151,50 @@ def test_a_backup_source_only_opens_this_computers_recordings(qapp, tmp_path):
         win.backup_of = None
         assert win.open_backup_piece("tplay-backup:" + str(tmp_path / "hostname")) is None
         assert win.open_backup_piece("tplay-backup:/etc/hostname") is None
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_a_percent_encoded_or_odd_host_is_refused():
+    policy = SourcePolicy()
+    for bad in ("http://%31%32%37.0.0.1/x", "http://127.0.0.1%2e/", "http://%6c%6f%63%61%6c%68%6f%73%74/", "http://exämple.com/x",
+                "http://127.0.0.1\\@evil.example/"):
+        assert policy.refusal(bad), bad
+    assert not policy.refusal("https://radio.example/a%20b.mp3")             # % in the path is fine
+
+
+def test_a_refused_item_never_turns_the_schedule_into_silence(qapp, tmp_path):
+    win = make_window(tmp_path, "Lobby")
+    try:
+        mine = {"id": 1, "kind": "stream", "source": "https://radio.example/s", "name": "Radio", "days": [0],
+                "date": "", "start": "09:00", "end": "10:00", "volume": None, "shuffle": False}
+        win.settings["schedule"] = [mine]
+        nas = dict(mine, id=2, source="http://192.168.1.10:8000/live", name="NAS", start="10:00", end="11:00")
+        folder = dict(mine, id=3, kind="folder", source="/srv/music/lobby", name="Folder", start="11:00", end="12:00")
+        # One item is refused: the others apply; a refused item that exists here stays as it was.
+        win.apply_talio_config({"schedule": [dict(mine, name="Radio 2"), nas]}, "v1")
+        assert [(i["id"], i["name"]) for i in win.settings["schedule"]] == [(1, "Radio 2")]
+        assert any("NAS" in r or "192.168.1.10" in r for r in win.talio_refused)
+        win.settings["schedule"] = [nas | {"source": "https://radio.example/n"}]
+        # Everything sent is refused: the schedule stays, it does not become empty.
+        win.apply_talio_config({"schedule": [dict(nas, id=7), folder]}, "v2")
+        assert [i["id"] for i in win.settings["schedule"]] == [2]
+        assert any("kept the ones it had" in r for r in win.talio_refused)
+        # The refusal is reported to Talio, shown in the status and in Settings.
+        win.talio.results.clear()
+        win.talio.on_answer({"config": {"schedule": [dict(nas, id=7)]}, "config_version": "v3", "commands": []}, "")
+        warning = [r for r in win.talio.results if r.get("config_warning")]
+        assert warning and warning[0]["ok"] is True and "Left out" in warning[0]["config_warning"]
+        assert win.talio_status()["blocked"] == win.talio_refused and win.talio_refused
+        assert "does not allow" in win.talio.describe()
+        # An announcement and a playlist behave the same.
+        win.settings["announcements"] = [{"id": 4, "name": "Pool", "source": str(tmp_path / "Lobby-a.mp3"), "days": [0],
+                                          "date": "", "times": ["10:00"]}]
+        win.apply_talio_config({"announcements": [{"id": 5, "name": "x", "source": "/srv/music/pool.mp3", "days": [0],
+                                                   "date": "", "times": ["10:00"]}]}, "v4")
+        assert [a["id"] for a in win.settings["announcements"]] == [4]
     finally:
         win.quitting = True
         win.control.close()

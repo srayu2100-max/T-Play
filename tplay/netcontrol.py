@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 import sys
+from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PySide6 import QtCore
@@ -40,12 +41,16 @@ AUTH_HEADER = "X-TPlay-Auth"        # "ts=<unix seconds>;nonce=<hex>;sig=<hex>"
 PROOF_HEADER = "X-TPlay-Proof"      # the player's signature of its answer
 SESSION_HEADER = "X-TPlay-Session"
 ANNOUNCE_EVERY_MS = 5000
-MAX_SKEW_S = 120                    # a signed request older (or newer) than this is refused
+MAX_SKEW_S = 300                    # a signed request older (or newer) than this is refused (a player tells a controller
+                                    # its own time, and the controller then signs with it; nonces stop replays)
 SESSION_HOURS = 12
 PIN_TRIES_PER_ADDRESS = 5           # wrong PINs per minute from one address
-PIN_TRIES_ALL = 20                  # wrong PINs per minute from all addresses together; then a lock that doubles
+PIN_TRIES_ALL = 20                  # wrong PINs per minute from all addresses together; past it each try waits its turn
+PIN_SLOWDOWN_S = 1.0                # (one try a second for everybody: slows a guesser, locks nobody out)
 MAX_SESSIONS = 200
 _clock = time.time                  # tests move it
+_local_clock = time.time           # this computer's own clock, as the controller side reads it
+_sleep = time.sleep
 
 
 def _digest(key, *parts):
@@ -53,10 +58,12 @@ def _digest(key, *parts):
                                                     for p in parts), hashlib.sha256).hexdigest()
 
 
-def sign_request(key, method, path, body=b"", now=None, nonce=None):
-    """The value of the X-TPlay-Auth header for one request (the key itself never leaves this computer)."""
+def sign_request(key, method, path, body=b"", now=None, nonce=None, target=""):
+    """The value of the X-TPlay-Auth header for one request (the key itself never leaves this computer).
+    target is the address the request is for ("10.0.0.5:47810", as in its Host header): a signed request copied to
+    another zone is refused there."""
     ts, nonce = str(int(now if now is not None else _clock())), nonce or secrets.token_hex(12)
-    sig = _digest(key, "TPlay1", method.upper(), path, ts, nonce, hashlib.sha256(body).hexdigest())
+    sig = _digest(key, "TPlay2", method.upper(), path, target, ts, nonce, hashlib.sha256(body).hexdigest())
     return "ts=%s;nonce=%s;sig=%s" % (ts, nonce, sig)
 
 
@@ -163,9 +170,10 @@ class ControlServer:
         self.host = host or "0.0.0.0"
         self.alert = alert
         self.lock = threading.Lock()
+        self.slow_lock = threading.Lock()
         self.failures = {}          # address -> [times of wrong PINs], to stop guessing
         self.all_failures = []      # times of wrong PINs from every address
-        self.locked_until, self.lock_level, self.last_lock = 0.0, 0, 0.0
+        self.last_lock = 0.0
         self.sessions = {}          # token -> (role, expires, fingerprint of the PIN it was made with)
         self.seen = {}              # nonce -> time, for the signed requests of the last MAX_SKEW_S seconds
         self.bridge = Bridge()
@@ -187,15 +195,41 @@ class ControlServer:
                 fields = _parse_auth(self.headers.get(AUTH_HEADER, ""))
                 if fields is None:
                     return False
-                path = self.path
-                expected = _digest(server.key, "TPlay1", self.command, path, fields["ts"], fields["nonce"],
+                path, target = self.path, self.headers.get("Host", "")
+                expected = _digest(server.key, "TPlay2", self.command, path, target, fields["ts"], fields["nonce"],
                                    hashlib.sha256(body).hexdigest())
                 if not hmac.compare_digest(fields["sig"].encode(), expected.encode()):
                     return False
+                if not self._meant_for_us(target):
+                    return False
+                self.skew = int(_clock()) - int(fields["ts"])        # (a right signature: the caller holds the key)
                 if not server.fresh(fields["ts"], fields["nonce"]):
                     return False
                 self.nonce = fields["nonce"]
                 return True
+
+            skew = None
+
+            def _meant_for_us(self, target):
+                """The signed target must be this player: its port, and (for a numeric address) the address the
+                connection really came in on."""
+                host, _, port = target.rpartition(":")
+                if not port.isdigit() or int(port) != server.port:
+                    return False
+                try:
+                    import ipaddress
+                    ipaddress.ip_address(host.strip("[]"))
+                except ValueError:
+                    return True                                  # a name: only the port can be checked
+                return host.strip("[]") == self.connection.getsockname()[0].replace("::ffff:", "")
+
+            def _deny(self):
+                """401: wrong key, an old player, or a clock that is off (said only to a caller that holds the key)."""
+                data = {"error": "wrong network key", "time": int(_clock())}
+                if self.skew is not None and abs(self.skew) > MAX_SKEW_S:
+                    data.update(error="clock differs by %d minutes" % round(abs(self.skew) / 60),
+                                clock_diff_s=self.skew)
+                self._reply(401, data)
 
             def _reply(self, code, data):
                 body = json.dumps(data).encode("utf-8")
@@ -256,7 +290,7 @@ class ControlServer:
                 if self.path != "/status":
                     return self._reply(404, {"error": "not found"})
                 if not self._allowed():
-                    return self._reply(401, {"error": "wrong network key"})
+                    return self._deny()
                 try:
                     self._reply(200, server.bridge.run(server.status_func))
                 except Exception as error:
@@ -264,6 +298,11 @@ class ControlServer:
 
             def do_POST(self):
                 if self.path == "/remote/login" and server.pins is not None:
+                    if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                        return self._reply(415, {"error": "Send the PIN as application/json."})   # not counted
+                    origin = self.headers.get("Origin")
+                    if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+                        return self._reply(403, {"error": "Not from this page."})
                     try:
                         given = str(json.loads(self._read_body(1024) or b"{}").get("pin", ""))
                     except (ValueError, AttributeError):
@@ -296,7 +335,7 @@ class ControlServer:
                 except ValueError:
                     return self._reply(400, {"error": "bad request"})
                 if not self._allowed(body):
-                    return self._reply(401, {"error": "wrong network key"})
+                    return self._deny()
                 try:
                     data = json.loads(body or b"{}")
                     action, value = str(data.get("action", "")), data.get("value")
@@ -334,48 +373,48 @@ class ControlServer:
     # ---- PINs, sessions -----------------------------------------------------
 
     def check_pin(self, ip, given):
-        """The role of a PIN, or None. Wrong PINs are counted per address and for all addresses together; past
-        either limit the PIN is not even looked at (and past the second the phone remote is locked, longer each time)."""
+        """The role of a PIN, or None. Wrong PINs are counted per address (5 a minute; past that the PIN is not even
+        looked at). Wrong PINs from all addresses together past PIN_TRIES_ALL a minute do not lock anybody out (that
+        would let one guesser block the staff): each try then waits its turn, one a second, and a warning is shown."""
         if self.pins is None:
             return None
         now = _clock()
+        slow = False
         with self.lock:
             if len(self.failures) > 2000:            # addresses that tried long ago are forgotten
                 for gone in [a for a, ts in self.failures.items() if not any(now - t < 60 for t in ts)]:
                     del self.failures[gone]
-            if now < self.locked_until:
-                return None
             recent = [t for t in self.failures.get(ip, []) if now - t < 60]
             if len(recent) >= PIN_TRIES_PER_ADDRESS:
                 self.failures[ip] = recent
                 return None
             self.all_failures = [t for t in self.all_failures if now - t < 60]
             if len(self.all_failures) >= PIN_TRIES_ALL:
-                if now - self.last_lock > 3600:
-                    self.lock_level = 0
-                self.lock_level += 1
-                self.last_lock = now
-                seconds = min(3600, 60 * 2 ** (self.lock_level - 1))
-                self.locked_until = now + seconds
-                self.all_failures = []
-                text = ("Many wrong PINs were tried on the phone remote: it is locked for %d minute(s). "
-                        "Someone on this network may be guessing PINs." % max(1, seconds // 60))
-                if self.alert:
-                    try:
-                        self.alert(text)
-                    except Exception:
-                        pass
-                return None
+                slow = True
+                if now - self.last_lock > 60:
+                    self.last_lock = now
+                    if self.alert:
+                        try:
+                            self.alert("Many wrong PINs were tried on the phone remote within a minute. Someone on "
+                                       "this network may be guessing PINs; tries are now slowed down.")
+                        except Exception:
+                            pass
             recent.append(now)                       # counted first: parallel guesses cannot share one slot
             self.failures[ip] = recent
             self.all_failures.append(now)
+        if slow:
+            with self.slow_lock:                     # one try a second for everybody
+                _sleep(PIN_SLOWDOWN_S)
+        with self.lock:
             role = None
             for pin, pin_role in self.pins().items():
                 if pin and hmac.compare_digest(str(given).encode(), pin.encode()):
                     role = pin_role
             if role is not None:                     # a right PIN is not a failure
-                recent.pop()
-                self.all_failures.pop()
+                if now in recent:
+                    recent.remove(now)
+                if now in self.all_failures:
+                    self.all_failures.remove(now)
             return role
 
     def new_session(self, role, pin):
@@ -452,32 +491,56 @@ def normalise_address(text):
     return "%s:%d" % (host, number) if host and 0 < number < 65536 else None
 
 
+_offsets = {}       # address -> seconds to add to this computer's clock when signing for that zone (learned from it)
+
+
+def clock_offset(address):
+    return _offsets.get(address, 0)
+
+
 def request(address, key, path="/status", body=None, timeout=3.0):
     """Ask a player something. Returns its answer (a dict); raises on any problem.
 
     The key is not sent: the request is signed with it, and the answer must carry the player's own signature
-    (so a computer that only announced itself on the network, and does not hold the key, is not believed)."""
+    (so a computer that only announced itself on the network, and does not hold the key, is not believed).
+    When the player's clock is far from this computer's it says so (and tells its time, which only a caller that
+    holds the key hears): the request is signed again with that player's time. The answer then has "clock_diff_s"."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
     method = "POST" if data is not None else "GET"
-    auth = sign_request(key, method, path, data or b"")
-    nonce = auth.split("nonce=")[1].split(";")[0]
-    req = urllib.request.Request("http://%s%s" % (address, path), data=data,
-                                 headers={AUTH_HEADER: auth, "Content-Type": "application/json"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # never through a web proxy
-    try:
-        with opener.open(req, timeout=timeout) as response:
-            raw = response.read(1024 * 1024)
-            proof = response.headers.get(PROOF_HEADER, "")
-    except urllib.error.HTTPError as error:
-        if error.code == 401:
+    for attempt in (1, 2):
+        auth = sign_request(key, method, path, data or b"", now=_local_clock() + _offsets.get(address, 0), target=address)
+        nonce = auth.split("nonce=")[1].split(";")[0]
+        req = urllib.request.Request("http://%s%s" % (address, path), data=data,
+                                     headers={AUTH_HEADER: auth, "Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # never through a web proxy
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                raw = response.read(1024 * 1024)
+                proof = response.headers.get(PROOF_HEADER, "")
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 401:
+                raise
+            try:
+                said = json.loads(error.read(10000).decode("utf-8") or "{}")
+            except ValueError:
+                said = {}
+            if "clock_diff_s" in said and isinstance(said.get("time"), int):
+                minutes = round(abs(said["clock_diff_s"]) / 60)
+                if attempt == 1:
+                    _offsets[address] = said["time"] - int(_local_clock())
+                    continue
+                raise PermissionError("The clock of the zone at %s differs from this computer's by %d minutes. Set "
+                                      "both computers' clocks to automatic time." % (address, minutes))
             raise PermissionError("This zone uses a different network key (or an older T-Play: update every "
-                                  "computer), or this computer's clock is more than %d minutes off."
-                                  % (MAX_SKEW_S // 60))
-        raise
+                                  "computer).")
     if not proof or not hmac.compare_digest(proof.encode(), proof_of(key, nonce, raw).encode()):
         raise PermissionError("This computer did not prove that it knows the network key, so it is not a zone "
                               "of this business (or it runs an older T-Play: update every computer).")
-    return json.loads(raw.decode("utf-8"))
+    answer = json.loads(raw.decode("utf-8"))
+    if isinstance(answer, dict) and abs(_offsets.get(address, 0)) > 120:
+        answer["clock_diff_s"] = -_offsets[address]              # this computer's clock minus the zone's
+    return answer
 
 
 def command(address, key, action, value=None, timeout=4.0):

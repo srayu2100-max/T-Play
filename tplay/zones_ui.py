@@ -377,6 +377,13 @@ class ZonesPage(QtWidgets.QWidget):
             entry["seen"] = time.time()
             entry["outlet"] = status.get("outlet", "")
             self.names[address] = one_line(status.get("zone", ""), 60)
+            diff = status.get("clock_diff_s")
+            if isinstance(diff, int) and abs(diff) > 120 and not entry.get("clock_said"):
+                entry["clock_said"] = True
+                self.main.statusBar().showMessage(
+                    "The clock of the zone %s differs from this computer's by %d minutes. Zone control works, but "
+                    "set both computers' clocks to automatic time." % (self.zone_name(address), round(abs(diff) / 60)),
+                    30000)
         self.check_alert(address)
         if self.active:
             self.refresh()

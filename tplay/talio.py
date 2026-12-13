@@ -51,14 +51,14 @@ RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "a
           "stream_delay_minutes": (2, 120), "stream_buffer_s": (0, 120)}
 
 
-def clean_config(values, policy=None):
+def clean_config(values, policy=None, previous=None):
     """Settings from Talio, kept only when they make sense: numbers within their range, a time as HH:MM.
     With a sources.SourcePolicy, songs, streams, folders and announcements it refuses are left out too;
     clean_config_report() says which."""
-    return clean_config_report(values, policy)[0]
+    return clean_config_report(values, policy, previous)[0]
 
 
-def clean_config_report(values, policy=None):
+def clean_config_report(values, policy=None, previous=None):
     """(settings kept, list of what the source policy left out)."""
     import re
     out = {}
@@ -101,7 +101,7 @@ def clean_config_report(values, policy=None):
     refused = []
     if policy is not None:
         from .sources import filter_config
-        out, refused = filter_config(out, policy)
+        out, refused = filter_config(out, policy, previous)
     return out, refused
 
 
@@ -406,6 +406,15 @@ class Connection(QtCore.QObject):
             pass
 
     def describe(self):
+        text = self._describe()
+        left_out = list(getattr(self.window, "talio_refused", None) or [])
+        if left_out and self.window.settings["talio_on"]:
+            text += ("\n\nTalio asked for things this computer does not allow, so they were left out or kept as they "
+                     "were: %s. Streams on this network: allow them in Settings › Zone control; music folders: add "
+                     "a song from that folder to a playlist here first." % "; ".join(left_out[:4]))
+        return text
+
+    def _describe(self):
         s = self.window.settings
         if not s["talio_on"]:
             return "Off"

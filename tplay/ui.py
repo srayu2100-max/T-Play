@@ -2351,7 +2351,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if not isinstance(value, dict):
                 raise ValueError("No schedule sent.")
             from .sources import filter_config
-            value, refused = filter_config({k: v for k, v in value.items() if k in PLAN_KEYS}, self.source_policy())
+            value, refused = filter_config({k: v for k, v in value.items() if k in PLAN_KEYS}, self.source_policy(),
+                                           {k: self.settings[k] for k in ("schedule", "announcements")})
             taken = self.settings.update(value, PLAN_KEYS)
             if not taken:
                 raise ValueError("Nothing in that schedule could be used.%s" % (
@@ -2372,9 +2373,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Settings sent from the Talio web app: playlists, schedule, limits, … Only known settings are used."""
         from . import backup
         from .talio import CONFIG_KEYS, clean_config_report
-        values, refused = clean_config_report(config, self.source_policy())
+        values, refused = clean_config_report(config, self.source_policy(),
+                                              {k: self.settings[k] for k in ("schedule", "announcements", "playlists")})
         self.talio_refused = refused[:20]       # reported back to Talio with the next sync
         if refused:
+            self.statusBar().showMessage("Talio asked for %d thing(s) this computer does not allow (see Settings › "
+                                         "Talio)." % len(refused), 30000)
             from . import applog
             applog.write("Settings from Talio: left out %d source(s) this computer does not allow: %s"
                          % (len(refused), "; ".join(refused[:5])))
@@ -2437,6 +2441,7 @@ class MainWindow(QtWidgets.QMainWindow):
                             "error": (smooth_info or {}).get("error", "")}
         status["awake"] = {"on": bool(self.awake.on), "error": self.awake.last_error}
         status["download_error"] = self.downloader.last_error
+        status["blocked"] = list(self.talio_refused)          # what Talio asked for that this computer did not allow
         status["email_ready"] = bool(s["email_to"] and (s["smtp_password"] or s["email_provider"] == "other"))
         status["start_at_login"] = bool(s["start_at_login"])
         from . import applog
@@ -2504,9 +2509,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.pending_update = update
         kind = updater.install_kind()
-        if self.settings["auto_update"] and kind and updater.installs_silently(kind) and not manual:
+        blocked = self.settings["update_blocked_version"] == update.version
+        if self.settings["auto_update"] and kind and updater.installs_silently(kind) and not manual and not blocked:
             self.update_now()
             return
+        if blocked and not manual:               # said once; no download every few hours that fails again
+            kind = None
         can_install = bool(kind)
         self.update_text.setText("T-Play %s is available. You have %s." % (update.version, updater.current_version()))
         self.update_action.setText("Update now" if can_install else "Download")
@@ -2519,6 +2527,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if not updater.install_kind():
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(update.page))
             return
+        if updater.install_kind() == "setup":
+            try:
+                updater.windows_install_scope(sys.executable)      # before downloading 100 MB for nothing
+            except updater.NeedsAdministrator as error:
+                self.update_needs_admin(update, error)
+                return
         self.updating = True
         self.update_action.setEnabled(False)
         self.update_text.setText("Downloading T-Play %s…" % update.version)
@@ -2541,6 +2555,22 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception as error:
                 self.signals.update_ready.emit("", str(error) or "The download failed.")
         threading.Thread(target=work, daemon=True).start()
+
+    def update_needs_admin(self, update, error):
+        """A lasting reason (not a dropped connection): remember the release so it is not downloaded again every
+        few hours, and say so once."""
+        from . import applog
+        self.settings["update_blocked_version"] = update.version
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        applog.write("T-Play %s was not installed: %s" % (update.version, error))
+        self.updating = False
+        self.update_action.setEnabled(True)
+        self.update_action.setText("Download")
+        self.update_text.setText("T-Play %s is available, but %s" % (update.version, str(error)[0].lower() + str(error)[1:]))
+        self.update_bar.show()
 
     def on_update_progress(self, percent, done, total):
         version = self.pending_update.version if self.pending_update else ""
@@ -2582,6 +2612,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
             self.updating = False
             self.update_action.setEnabled(True)
+            if isinstance(error, updater.NeedsAdministrator):
+                self.update_needs_admin(self.pending_update, error)
+                return
             self.update_text.setText("The update could not be installed: %s" % error)
             return
         self.quit()

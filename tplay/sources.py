@@ -190,6 +190,8 @@ class SourcePolicy:
             return "not a valid link"
         if not host:
             return "no address in the link"
+        if "%" in host or not host.isascii() or "\\" in text:
+            return "the address is written in a way T-Play does not accept"    # %31%32%37.0.0.1 is 127.0.0.1 to Qt
         if is_private_host(host) and not self.allow_private and text not in self.known:
             return "addresses on this computer's own network are not allowed"
         return ""
@@ -205,9 +207,15 @@ class SourcePolicy:
         return source.strip()
 
 
-def filter_config(values, policy):
-    """values (settings from Talio or a file) without the sources the policy refuses: (new values, what was left out)."""
+def filter_config(values, policy, previous=None):
+    """values (settings from Talio or a file) without the sources the policy refuses: (new values, what was left out).
+
+    previous: this computer's settings now. A refused item is not simply lost: an item with the same id that is
+    already here stays as it was, a playlist that would end up empty keeps its songs, and a schedule or announcement
+    list that would end up empty because of refusals is left as it is. (A set-up that cannot be used must never turn
+    into silence.) What happened is in the list that is returned, so it can be shown."""
     out, refused = dict(values), []
+    previous = previous or {}
 
     def keep(source, what):
         reason = policy.refusal(source)
@@ -215,24 +223,37 @@ def filter_config(values, policy):
             refused.append("%s %s (%s)" % (what, str(source)[:80], reason))
         return not reason
 
+    def earlier(key, ident):
+        return next((i for i in previous.get(key) or [] if isinstance(i, dict) and ident is not None
+                     and i.get("id") == ident), None)
+
     if isinstance(out.get("playlists"), dict):
         lists = {}
         for name, tracks in out["playlists"].items():
             if isinstance(tracks, list):
                 lists[name] = [t for t in tracks if isinstance(t, dict) and t.get("source") and
                                keep(t.get("source"), "song")]
+                if not lists[name] and tracks and isinstance((previous.get("playlists") or {}).get(name), list):
+                    lists[name] = previous["playlists"][name]
+                    refused.append("playlist %s: kept the songs it had" % name)
         out["playlists"] = lists
-    if isinstance(out.get("schedule"), list):
+    for key, kinds, what in (("schedule", ("stream", "folder"), "schedule item"), ("announcements", None, "announcement")):
+        if not isinstance(out.get(key), list):
+            continue
         items = []
-        for item in out["schedule"]:
-            if isinstance(item, dict) and item.get("kind") in ("stream", "folder") and \
-                    not keep(item.get("source"), "schedule item"):
+        for item in out[key]:
+            if isinstance(item, dict) and (kinds is None or item.get("kind") in kinds) and \
+                    not keep(item.get("source"), what):
+                old = earlier(key, item.get("id"))
+                if old is not None:
+                    items.append(old)
+                    refused.append("%s %s: kept the one it had" % (what, item.get("name") or item.get("id")))
                 continue
             items.append(item)
-        out["schedule"] = items
-    if isinstance(out.get("announcements"), list):
-        out["announcements"] = [a for a in out["announcements"]
-                                if isinstance(a, dict) and keep(a.get("source"), "announcement")]
+        if not items and out[key] and previous.get(key):
+            items = list(previous[key])
+            refused.append("every %s was refused: kept the ones it had" % what)
+        out[key] = items
     if isinstance(out.get("queue"), list):
         out["queue"] = [t for t in out["queue"] if isinstance(t, dict) and t.get("source") and
                         keep(t.get("source"), "song")]

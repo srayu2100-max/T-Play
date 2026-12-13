@@ -389,9 +389,21 @@ def windows_signer(path, run=subprocess.run):
     return (lines[0].strip() if lines else ""), (lines[1].strip() if len(lines) > 1 else "")
 
 
+def publisher(subject):
+    """The publisher name in a certificate subject: its CN, else its O. A renewed certificate keeps this name
+    while other parts (L, C, serial number, OV or EV) may change."""
+    import re
+    for field in ("CN", "O"):
+        match = re.search(r'(?:^|,\s*)%s=("(?:[^"]|"")*"|[^,]*)' % field, subject or "")
+        if match and match.group(1).strip('" '):
+            return match.group(1).strip('" ').lower()
+    return ""
+
+
 def check_windows_signature(installer, current_exe, run=subprocess.run):
-    """When the T-Play running now is signed, the installer must carry a valid signature of the same publisher.
-    (An unsigned copy has nothing to compare with, so it is not blocked.) Raises ValueError."""
+    """Policy: when the T-Play running now is signed, the installer must be validly signed by the same publisher name
+    (CN, or O), else it is refused. When this copy is not signed there is nothing to compare with: the installer is
+    allowed (it still needs its SHA-256 fingerprint). Raises ValueError, saying how to install by hand."""
     try:
         status, signer = windows_signer(current_exe, run)
     except (OSError, subprocess.SubprocessError):
@@ -399,21 +411,66 @@ def check_windows_signature(installer, current_exe, run=subprocess.run):
     if status != "Valid":
         return
     new_status, new_signer = windows_signer(installer, run)
-    if new_status != "Valid" or new_signer != signer:
-        raise ValueError("The update's signature is not from the same publisher as this T-Play (%s): not installed."
-                         % (new_status or "no signature"))
+    if new_status != "Valid" or not publisher(signer) or publisher(new_signer) != publisher(signer):
+        raise ValueError("The update's signature is not from the same publisher as this T-Play (%s): not installed. "
+                         "Download the setup from %s and run it by hand." % (new_status or "no signature",
+                                                                           RELEASES_PAGE))
 
 
-def windows_install_scope(executable, local_app_data=None, is_admin=None):
-    """"/CURRENTUSER" or "/ALLUSERS": which kind of install the running copy is, found from where it lives (a copy in
-    the user's own AppData folder, or one for every user in Program Files). The silent installer is told, so it
-    updates this copy and does not make a second one. Raises ValueError when only an administrator can update it."""
-    local = os.path.normcase(os.path.abspath(local_app_data if local_app_data is not None
-                                             else os.environ.get("LOCALAPPDATA", ""))) if (
-        local_app_data or os.environ.get("LOCALAPPDATA")) else ""
+APP_ID = "{8C5E2F4A-6B1D-4C3E-9A7F-2D4B6E8F1A3C}"     # AppId in packaging/windows/T-Play.iss
+
+
+class NeedsAdministrator(ValueError):
+    """This copy was installed for every user and only an administrator can update it."""
+
+
+def _registry_location(hive, wow=0):
+    """InstallLocation of T-Play's uninstall entry in a registry hive ("HKCU" or "HKLM"), or None."""
+    import winreg
+    root = winreg.HKEY_CURRENT_USER if hive == "HKCU" else winreg.HKEY_LOCAL_MACHINE
+    try:
+        with winreg.OpenKey(root, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\%s_is1" % APP_ID, 0,
+                            winreg.KEY_READ | wow) as key:
+            return winreg.QueryValueEx(key, "InstallLocation")[0]
+    except OSError:
+        return None
+
+
+def _can_write(folder):
+    try:
+        probe = os.path.join(folder, ".tplay-write-test-%d" % os.getpid())
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def windows_install_scope(executable, registry=None, can_write=None, is_admin=None):
+    """"/CURRENTUSER" or "/ALLUSERS": how the running copy was installed, so the silent installer updates it and
+    does not make a second copy. Read from the installer's own uninstall entry (HKCU: this user only, HKLM: every
+    user) whose InstallLocation is this copy's folder, not guessed from the folder: a per-user install may be
+    anywhere. Without an entry (a copy that was moved), a folder this user can write to counts as per-user.
+    Raises NeedsAdministrator when only an administrator can update this copy."""
+    registry = registry or _registry_location
     folder = os.path.normcase(os.path.abspath(os.path.dirname(executable)))
-    if local and (folder == local or folder.startswith(local + os.sep)):
-        return "/CURRENTUSER"
+
+    def same(location):
+        return bool(location) and os.path.normcase(os.path.abspath(str(location))) == folder
+    try:
+        if same(registry("HKCU")):
+            return "/CURRENTUSER"
+        if same(registry("HKLM")):
+            all_users = True
+        else:
+            all_users = None
+    except (ImportError, OSError):               # not Windows: no registry
+        all_users = None
+    if all_users is None:
+        if (can_write or _can_write)(os.path.dirname(executable)):
+            return "/CURRENTUSER"
+        all_users = True
     if is_admin is None:
         try:
             import ctypes
@@ -421,8 +478,8 @@ def windows_install_scope(executable, local_app_data=None, is_admin=None):
         except Exception:
             is_admin = False
     if not is_admin:
-        raise ValueError("This copy of T-Play is installed for every user of this computer: an administrator must "
-                         "update it (or run the new setup as administrator).")
+        raise NeedsAdministrator("This copy of T-Play is installed for every user of this computer: an administrator "
+                                 "must update it (or run the new setup as administrator).")
     return "/ALLUSERS"
 
 

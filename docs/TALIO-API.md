@@ -277,6 +277,13 @@ When part of `config` was left out for this reason, the next sync's `results` ha
 `{"id": "config", "ok": true, "error": "", "config_warning": "Left out: song \\\\h\\s\\a.mp3 (network shares are not allowed); …"}`
 (at most 1,000 characters). Talio may show it next to the zone. Old Talio functions ignore the extra field.
 
+### `status.blocked`
+
+Every sync's `status` has `blocked`: a list of short texts about what Talio's last `config` asked for and the computer
+did not allow (also `[]`). A refused schedule item or announcement that already exists on the computer (same `id`) stays
+as it was; a playlist, schedule or announcement list that would end up empty because of refusals keeps what it had, so
+a refusal never turns into silence.
+
 ### `set_plan` answers
 
 The answer to `set_plan` (the zone's plan) has an extra `refused` list when items were left out for the same reason.

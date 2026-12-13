@@ -124,3 +124,48 @@ def test_a_subject_with_line_breaks_is_made_one_line_even_if_a_name_got_through(
                  "smtp_security": "starttls", "smtp_from": "n@example.com", "email_provider": "other"},
                 "T-Play: Bar\r\nX needs attention", "body")
     assert seen == ["T-Play: Bar X needs attention"]
+
+
+def test_an_update_that_needs_an_administrator_is_not_downloaded_again(qapp, tmp_path, monkeypatch):
+    from tplay import updater
+    win = make_window(tmp_path, "Lobby")
+    downloads = []
+    try:
+        win.settings["auto_update"] = True
+        monkeypatch.setattr(updater, "install_kind", lambda *a, **k: "setup")
+        monkeypatch.setattr(updater, "installs_silently", lambda kind: True)
+
+        def needs_admin(*a, **k):
+            raise updater.NeedsAdministrator("This copy of T-Play is installed for every user: an administrator must update it.")
+        monkeypatch.setattr(updater, "windows_install_scope", needs_admin)
+        monkeypatch.setattr(updater, "download", lambda *a, **k: downloads.append(1))
+        update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Windows-Setup.exe", 10, "sha256:" + "0" * 64, "page")
+        win.on_update_found(update, "", False)                         # the automatic check
+        assert downloads == [] and win.settings["update_blocked_version"] == "9.9.9"
+        assert "administrator" in win.update_text.text()
+        win.on_update_found(update, "", False)                         # six hours later: nothing starts again
+        assert downloads == [] and not win.updating
+        # A later release is tried again.
+        newer = updater.Update("9.9.10", update.url, update.name, 10, update.digest, "page")
+        win.on_update_found(newer, "", False)
+        assert win.settings["update_blocked_version"] == "9.9.10" and downloads == []
+        assert "update_blocked_version" not in win.settings.export_data()
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
+
+
+def test_the_controller_says_which_zones_clock_is_wrong(qapp, tmp_path):
+    win = make_window(tmp_path, "Office")
+    try:
+        page = win.zones_page
+        address = "10.0.0.9:47810"
+        page.zones[address] = {"status": None, "error": "", "seen": 0, "remote": True}
+        page.on_answer(address, {"zone": "Bar", "outlet": "Bar", "state": "playing", "schedule": "", "clock_diff_s": 600}, "")
+        message = win.statusBar().currentMessage()
+        assert "Bar" in message and "10 minutes" in message and "clock" in message
+    finally:
+        win.quitting = True
+        win.control.close()
+        win.close()
