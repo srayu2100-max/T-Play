@@ -13,6 +13,7 @@ TPLAY_PRETEND_VERSION makes this copy report an older version.
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,8 @@ DEFAULT_API = "https://api.github.com/repos/%s/releases/latest" % REPO
 TRUSTED_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com",
                  "release-assets.githubusercontent.com", "github-releases.githubusercontent.com")
 CHECK_EVERY_HOURS = 6
+MAX_UPDATE_BYTES = 1024 ** 3        # no update file is bigger than this
+RELEASE_PATH = "/%s/releases/download/" % REPO   # where this project's release files live on GitHub
 
 
 @dataclass
@@ -163,6 +166,33 @@ def check(release=None, platform=None, kind=None):
     return None
 
 
+def verification(update):
+    """How this update will be checked: "digest" (its SHA-256 fingerprint from GitHub) or "size" (no fingerprint, but
+    it comes from this project's own release address over https and its size is announced). Raises ValueError
+    for an update that can be checked in neither way."""
+    digest = (update.digest or "").strip().lower()
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        mode = "digest"
+    else:
+        parts = urlparse(update.url)
+        if not (parts.scheme == "https" and parts.hostname == "github.com" and parts.path.startswith(RELEASE_PATH)
+                and update.size > 0):
+            raise ValueError("This update has no SHA-256 fingerprint and does not come from T-Play's release "
+                             "address, so it was not installed. Download it from %s" % RELEASES_PAGE)
+        mode = "size"
+    if update.size > MAX_UPDATE_BYTES:
+        raise ValueError("The update file is bigger than any T-Play update, so it was not installed.")
+    return mode
+
+
+def part_name(update):
+    """The name of the partly downloaded file: one per version and fingerprint, so a file left from another
+    download (or put there) is never taken for this one."""
+    digest = (update.digest or "").lower()
+    tag = digest.split(":", 1)[1][:16] if digest.startswith("sha256:") else "size"
+    return "%s.%s.%s.part" % (update.name, re.sub(r"[^0-9A-Za-z.]", "_", str(update.version)), tag)
+
+
 def download(update, folder, progress=None, timeout=30, attempts=10, status=None, wait=None):
     """Download the update into folder and return the file's path. Checks size and SHA-256.
 
@@ -170,11 +200,24 @@ def download(update, folder, progress=None, timeout=30, attempts=10, status=None
     connection drops or stalls, it waits a little and carries on from where it stopped (the part already
     downloaded is kept, also for the next try), up to attempts times.
     progress(percent, bytes done, bytes in all) is called as it goes (percent is -1 when the size is unknown);
-    status(text) says when it is trying again."""
+    status(text) says when it is trying again.
+
+    The file is always checked against its SHA-256 fingerprint, also when a part of the right size was already
+    there. An update with no fingerprint is only taken from this project's release address with its announced size
+    (see verification()); then a part of an earlier try is never carried on from."""
     import time
+    mode = verification(update)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, update.name)
-    part = path + ".part"
+    part = os.path.join(folder, part_name(update))
+    for name in os.listdir(folder):                    # parts of other versions, and old-style names
+        if name.endswith(".part") and name != os.path.basename(part):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+    if mode == "size" and os.path.exists(part):
+        os.remove(part)                                # nothing proves what is in it
     wait = wait or time.sleep
     for attempt in range(1, attempts + 1):
         try:
@@ -201,7 +244,7 @@ def download(update, folder, progress=None, timeout=30, attempts=10, status=None
     if update.size and done != update.size:
         os.remove(part)
         raise ValueError("The update download was incomplete.")
-    if update.digest.startswith("sha256:") and sha.hexdigest() != update.digest.split(":", 1)[1].lower():
+    if mode == "digest" and sha.hexdigest() != update.digest.strip().split(":", 1)[1].lower():
         os.remove(part)
         raise ValueError("The update file does not match its published fingerprint.")
     os.replace(part, path)
@@ -247,6 +290,8 @@ def _download_once(update, part, progress, timeout):
                     break
                 out.write(chunk)
                 done += len(chunk)
+                if update.size and done > update.size:
+                    raise ValueError("The update download is bigger than announced.")
                 if progress:
                     progress(min(100, done * 100 // update.size) if update.size else -1, done, update.size or 0)
     if update.size and done < update.size:
@@ -266,10 +311,19 @@ hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" || { echo "could no
 rm -rf "$target.new"
 if ! ditto "$mnt/T-Play.app" "$target.new"; then hdiutil detach "$mnt" -quiet; echo "copy failed"; exit 1; fi
 hdiutil detach "$mnt" -quiet
+# Gatekeeper's quarantine mark is left alone. A copy that was signed must be replaced by a signed one that macOS
+# accepts: the new app has to pass the same checks the running one passes.
+if codesign --verify --deep --strict "$target" >/dev/null 2>&1; then
+  if ! codesign --verify --deep --strict "$target.new" >/dev/null 2>&1; then
+    rm -rf "$target.new"; echo "the new app's signature is not valid: not installed"; exit 1
+  fi
+  if spctl --assess --type execute "$target" >/dev/null 2>&1 && ! spctl --assess --type execute "$target.new" >/dev/null 2>&1; then
+    rm -rf "$target.new"; echo "macOS does not accept the new app: not installed"; exit 1
+  fi
+fi
 rm -rf "$target.old"
 if mv "$target" "$target.old" && mv "$target.new" "$target"; then
   rm -rf "$target.old"
-  xattr -dr com.apple.quarantine "$target" 2>/dev/null
   echo "installed"
 else
   [ -d "$target.old" ] && [ ! -d "$target" ] && mv "$target.old" "$target"
@@ -325,6 +379,31 @@ exit 0
 '''
 
 
+def windows_signer(path, run=subprocess.run):
+    """(status, signer) of a Windows file's Authenticode signature, e.g. ("Valid", "CN=...")."""
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $args[0]; $s.Status; "
+              "if ($s.SignerCertificate) { $s.SignerCertificate.Subject }")
+    done = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script, path], capture_output=True,
+               text=True, timeout=60)
+    lines = (done.stdout or "").strip().splitlines()
+    return (lines[0].strip() if lines else ""), (lines[1].strip() if len(lines) > 1 else "")
+
+
+def check_windows_signature(installer, current_exe, run=subprocess.run):
+    """When the T-Play running now is signed, the installer must carry a valid signature of the same publisher.
+    (An unsigned copy has nothing to compare with, so it is not blocked.) Raises ValueError."""
+    try:
+        status, signer = windows_signer(current_exe, run)
+    except (OSError, subprocess.SubprocessError):
+        return                                   # no way to look at this copy's own signature
+    if status != "Valid":
+        return
+    new_status, new_signer = windows_signer(installer, run)
+    if new_status != "Valid" or new_signer != signer:
+        raise ValueError("The update's signature is not from the same publisher as this T-Play (%s): not installed."
+                         % (new_status or "no signature"))
+
+
 def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pid=None):
     """Start installing the downloaded file. The caller must then quit T-Play promptly.
     Returns the log file the helper writes to."""
@@ -333,6 +412,7 @@ def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pi
     log_folder = log_folder or os.path.dirname(path)
     log = os.path.join(log_folder, "update.log")
     if kind == "setup":
+        check_windows_signature(path, executable)
         command = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                    "/RELAUNCH=%d" % int(relaunch), "/LOG=%s" % log]
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

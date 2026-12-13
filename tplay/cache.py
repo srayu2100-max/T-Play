@@ -4,11 +4,23 @@ import hashlib
 import os
 import re
 import queue
+import shutil
 import threading
 import urllib.request
+from urllib.parse import urlparse
 
 from .net import ssl_context
 from .playlist import USER_AGENT, ext_of
+
+
+MAX_SONG_BYTES = 500 * 1024 * 1024      # one download never grows past this (a link that never ends is not a song)
+FREE_RESERVE_BYTES = 300 * 1024 * 1024  # and never takes the disk below this much free space
+AUDIO_TYPES = ("application/ogg", "application/x-ogg", "application/octet-stream", "binary/octet-stream",
+               "application/mp4", "application/mpeg")
+
+
+class TooBig(OSError):
+    """The download passed its size limit (or the disk's free-space reserve)."""
 
 
 class Cache:
@@ -59,27 +71,58 @@ class Cache:
             except OSError:
                 pass
 
+    def song_limit(self):
+        return min(self.limit_bytes, MAX_SONG_BYTES)
+
+    def _check_room(self, extra=0):
+        try:
+            free = shutil.disk_usage(self.directory).free
+        except OSError:
+            return
+        if free - extra < FREE_RESERVE_BYTES:
+            raise TooBig("Not enough free disk space to save this song.")
+
     def download(self, url, progress=None, timeout=30):
-        """Download url into the cache and return its local path."""
+        """Download url into the cache and return its local path.
+
+        Stops (and leaves no file, the .part included) when the answer is not sound or video, is bigger than the
+        cache limit or 500 MB, or would take the disk below its free-space reserve: a link that is really an
+        endless stream or a huge file must not fill the disk."""
         path = self.path_for(url)
         if os.path.isfile(path):
             return path
+        if urlparse(url).scheme not in ("http", "https"):
+            raise ValueError("Only http and https links can be saved.")
         part = path + ".part"
+        cap = self.song_limit()
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(request, timeout=timeout, context=ssl_context()) as response, open(part, "wb") as out:
+            with urllib.request.urlopen(request, timeout=timeout, context=ssl_context()) as response:
+                if urlparse(response.geturl()).scheme not in ("http", "https"):
+                    raise ValueError("The link was redirected to something that is not a web address.")
+                kind = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if kind and not (kind.startswith(("audio/", "video/")) or kind in AUDIO_TYPES):
+                    raise ValueError("The link is not a song (it answered %s)." % kind)
                 total = int(response.headers.get("Content-Length") or 0)
-                done = 0
-                while True:
-                    chunk = response.read(64 * 1024)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    done += len(chunk)
-                    if progress and total:
-                        progress(min(100, done * 100 // total))
-                if total and done < total:
-                    raise OSError("Download stopped early.")
+                if total > cap:
+                    raise TooBig("The song is bigger than the %d MB limit for one download." % (cap // 1024 // 1024))
+                self._check_room(total)
+                with open(part, "wb") as out:
+                    done = 0
+                    while True:
+                        chunk = response.read(64 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        done += len(chunk)
+                        if done > cap:
+                            raise TooBig("The download passed the %d MB limit for one song." % (cap // 1024 // 1024))
+                        if done % (8 * 1024 * 1024) < 64 * 1024:
+                            self._check_room()
+                        if progress and total:
+                            progress(min(100, done * 100 // total))
+                    if total and done < total:
+                        raise OSError("Download stopped early.")
             os.replace(part, path)
         except BaseException:
             try:

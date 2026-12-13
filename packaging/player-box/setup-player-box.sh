@@ -16,6 +16,39 @@ set -euo pipefail
 USER_NAME="${TPLAY_USER:-tplay}"
 REPO="srayu2100-max/T-Play"
 ASSET="T-Play-Linux-x86_64.AppImage"
+API="${TPLAY_RELEASE_API:-https://api.github.com/repos/$REPO/releases/latest}"   # (the tests point this elsewhere)
+
+# fetch_appimage DEST: download the newest AppImage to DEST, but only when GitHub publishes its SHA-256 fingerprint
+# and the file matches it. Nothing is left at DEST otherwise, and the return code is not zero.
+fetch_appimage() {
+  local dest="$1" tmp info url digest got
+  tmp="$(mktemp)"
+  info="$(curl -fsSL "$API" | python3 -c '
+import json, sys
+asset = ""
+for item in json.load(sys.stdin).get("assets", []):
+    if item.get("name") == sys.argv[1]:
+        asset = "%s %s" % (item.get("browser_download_url", ""), item.get("digest") or "")
+print(asset)' "$ASSET")" || { echo "Could not read the T-Play release list."; rm -f "$tmp"; return 1; }
+  url="${info%% *}"
+  digest="${info#* }"
+  if [ -z "$url" ]; then echo "No T-Play release with $ASSET found on GitHub yet. Publish a release first."; rm -f "$tmp"; return 1; fi
+  case "$digest" in
+    sha256:????????????????????????????????????????????????????????????????) ;;
+    *) echo "The release has no SHA-256 fingerprint for $ASSET, so it was not installed."; rm -f "$tmp"; return 1 ;;
+  esac
+  curl -fL --retry 3 -o "$tmp" "$url" || { echo "The download failed."; rm -f "$tmp"; return 1; }
+  got="sha256:$(sha256sum "$tmp" | cut -d' ' -f1)"
+  if [ "$got" != "$digest" ]; then
+    echo "The downloaded file does not match its published fingerprint, so it was not installed."
+    rm -f "$tmp"; return 1
+  fi
+  mv "$tmp" "$dest"
+  chmod 755 "$dest"
+}
+
+# The tests load only the function above.
+if [ "${TPLAY_BOX_SOURCE_ONLY:-}" = "1" ]; then return 0 2>/dev/null || exit 0; fi
 
 if [ "$(id -u)" -ne 0 ]; then echo "Run it with sudo: sudo bash $0"; exit 1; fi
 if [ "$(uname -m)" != "x86_64" ]; then echo "T-Play player boxes need a 64-bit Intel or AMD computer."; exit 1; fi
@@ -26,23 +59,26 @@ echo "Setting up a T-Play player box on $PRETTY_NAME"
 apt-get update -qq
 fuse_pkg=libfuse2
 apt-cache show libfuse2t64 >/dev/null 2>&1 && fuse_pkg=libfuse2t64
-apt-get install -y -qq curl "$fuse_pkg" libxcb-cursor0 libva2 libva-drm2 >/dev/null
+apt-get install -y -qq curl python3 "$fuse_pkg" libxcb-cursor0 libva2 libva-drm2 >/dev/null
 
-# 2. The user that runs T-Play.
+# 2. The user that runs T-Play. It has no password (it logs in by itself, and nobody types one for it): nothing to
+#    write down or to leak. To sign in by hand later: sudo passwd tplay. To reach it over SSH, give a public key:
+#    sudo TPLAY_SSH_KEY="ssh-ed25519 AAAA... you@laptop" bash setup-player-box.sh
 if ! id "$USER_NAME" >/dev/null 2>&1; then
   useradd --create-home --shell /bin/bash --groups audio "$USER_NAME"
-  password="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 12)"
-  echo "$USER_NAME:$password" | chpasswd
-  echo "Made the user '$USER_NAME' with the password: $password   (write it down)"
+  passwd -l "$USER_NAME" >/dev/null
+  echo "Made the user '$USER_NAME' (no password; it logs in by itself)."
 fi
 home="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+if [ -n "${TPLAY_SSH_KEY:-}" ]; then
+  install -d -m 700 -o "$USER_NAME" -g "$USER_NAME" "$home/.ssh"
+  printf '%s\n' "$TPLAY_SSH_KEY" >> "$home/.ssh/authorized_keys"
+  chown "$USER_NAME:$USER_NAME" "$home/.ssh/authorized_keys"; chmod 600 "$home/.ssh/authorized_keys"
+  echo "Added your SSH key for '$USER_NAME'."
+fi
 
-# 3. The newest T-Play.
-url="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-       | grep -o "\"browser_download_url\": *\"[^\"]*$ASSET\"" | head -n 1 | sed 's/.*"\(http[^"]*\)"/\1/')"
-if [ -z "$url" ]; then echo "No T-Play release with $ASSET found on GitHub yet. Publish a release first."; exit 1; fi
-curl -fL --retry 3 -o "$home/T-Play.AppImage" "$url"
-chmod 755 "$home/T-Play.AppImage"
+# 3. The newest T-Play, checked against the fingerprint GitHub publishes for it.
+fetch_appimage "$home/T-Play.AppImage" || exit 1
 chown "$USER_NAME:$USER_NAME" "$home/T-Play.AppImage"      # its own file, so T-Play can update itself
 
 # 4. Start T-Play at login, and keep the screen and computer awake.
