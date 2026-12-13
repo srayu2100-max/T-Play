@@ -424,6 +424,61 @@ class EmergencyState:
 
 # ---- several zones, one computer ---------------------------------------------------------------------------------------
 
+def zone_folders(base_dir):
+    """The settings folders of the main window and of every zone on this computer."""
+    folders = [base_dir]
+    try:
+        names = sorted(os.listdir(os.path.join(base_dir, "zones")))
+    except OSError:
+        names = []
+    return folders + [os.path.join(base_dir, "zones", n) for n in names if os.path.isdir(os.path.join(base_dir, "zones", n))]
+
+
+def end_local_state(base_dir, clock=time.time):
+    """The last-resort way out (command line --end-emergency), for a computer where T-Play is NOT running: every alert in
+    every zone's emergency/state.json is ended here (remembered as ended for 24 hours, as End here does, so Talio listing it
+    again does not bring it back), the shared active files and the presenter lock are removed. Nothing else in the
+    settings is touched. Returns the ids that were active."""
+    ended = []
+    for folder in zone_folders(base_dir):
+        path = os.path.join(folder, "emergency", "state.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        memory = data.get("memory") if isinstance(data.get("memory"), dict) else {}
+        for item in data.get("active") or []:
+            try:
+                ident = item["alert"]["id"]
+            except (KeyError, TypeError):
+                continue
+            if isinstance(ident, str) and ID_RE.match(ident):
+                memory[ident] = [clock(), "ended_here"]
+                ended.append(ident)
+        data["memory"], data["active"], data["inputs"] = memory, [], {}
+        _private_write(path, json.dumps(data))
+    shared = shared_folder(base_dir)
+    for sub in ("active", "allclear", "relayed"):
+        try:
+            names = os.listdir(os.path.join(shared, sub))
+        except OSError:
+            continue
+        for name in names:
+            if name.endswith(".json"):
+                try:
+                    os.remove(os.path.join(shared, sub, name))
+                except OSError:
+                    pass
+    try:
+        os.remove(os.path.join(shared, "presenter.lock"))
+    except OSError:
+        pass
+    return sorted(set(ended))
+
+
 def shared_folder(base_dir):
     return os.path.join(base_dir, "emergency")
 

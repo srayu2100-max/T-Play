@@ -116,7 +116,9 @@ trigger("192.168.1.20:47812", "in1", "KEY-SHOWN-ONCE", "heartbeat")      # a hea
 
 `action` is `start`, `clear`, `test` or `heartbeat`. Set a "heartbeat" time on the input and T-Play shows
 `fault: no signal for N min` when the system goes quiet. Limits: 10 accepted actions per minute per input; 5 wrong
-signatures per minute from one address lock that address for a minute.
+signatures per minute from one address lock that address for a minute (HTTP only: a UDP source address can be forged, so a
+UDP datagram is never locked out by address; if more than 200 bad datagrams arrive in a second the input shows `fault: flooded`,
+and good signed datagrams are still accepted). On a shared network prefer the HTTP trigger or a relay contact.
 
 Use a different key on every computer: the signature covers the input, action, time and a one-use number, but not which
 computer it is for, so one key copied to two computers lets a captured message be replayed to the other within 5 minutes.
@@ -164,6 +166,30 @@ MQTT is not built in. A bridge that already speaks MQTT (Node-RED, Home Assistan
 signed trigger above. Node-RED flow in words: `mqtt in` (topic `building/alarm/fire`) -> `function` (build the JSON and
 HMAC with the `crypto` module, as in the Python above) -> `http request` (POST to `/trigger`) -> `debug`. Add an `inject`
 node every 5 minutes sending `heartbeat`, and set the heartbeat time on the input, so a stopped bridge is noticed.
+
+## Ending a message when nothing else works
+
+A message is meant to be ended by the people who sent it. If it cannot be, use these in this order.
+
+1. **Talio's All clear**, or the **All clear for everyone** button on the message (hold it, then the PIN where one is set).
+   A message that came from Talio can only be cleared in Talio.
+2. **End here on this computer** (hold it; 3 seconds then the manager or emergency PIN, or 5 seconds with no PIN set). It
+   ends the message on every zone of this computer and keeps it ended for 24 hours, even if Talio still lists it. Other
+   computers and Talio are not told it is over. Use this when Talio cannot be reached.
+3. **Nobody knows the PIN.** The administrator of the computer (someone who can sign in to it) runs, with T-Play closed:
+   the T-Play program with `--end-emergency` (from source: `python -m tplay --end-emergency`). It ends every alert of every zone on this
+   computer, removes the shared files and the presenter lock, and changes nothing else. If T-Play is running it refuses and
+   says so; add `--stop-first` to end the message in each running T-Play and close it. Then start T-Play again.
+4. **Last resort by hand**, if the command cannot be used: close T-Play (Task Manager on Windows, Activity Monitor on macOS,
+   `kill` on Linux), then delete these files and start T-Play:
+   - `emergency/state.json` in the settings folder and in every `zones/<zone name>/emergency/` folder;
+   - every file in `emergency/active/` and the file `emergency/presenter.lock` in the settings folder.
+
+   The settings folder is `%APPDATA%\T-Play` on Windows, `~/Library/Application Support/T-Play` on macOS and
+   `~/.config/t-play` on Linux (`$XDG_CONFIG_HOME/t-play` if that is set).
+
+Deleting state means the computer forgets that it ended the message: if Talio still lists the alert, it comes back at the next
+contact. Give the All clear in Talio first when you can.
 
 ## Drills and tests
 

@@ -97,7 +97,7 @@ messages travel on the venue network without Talio or the internet.
   "nonce": "<hex>", "sig": "<hex>"}` with `sig = HMAC-SHA256(trigger key, "TPlayTrigger1\n<input>\n<action>\n<ts>\n<nonce>")`.
   The window is 5 minutes and nonces are remembered (a replay is 401). The sender chooses only the action: the kind,
   text and reach come from the input's settings. Limits: 10 accepted actions per minute per input, and 5 wrong
-  signatures per minute from one address lock that address for a minute (429). A key that was made with "plain" may send
+  signatures per minute from one address lock that address for a minute (429; HTTP only: a UDP datagram is never locked out by address). A key that was made with "plain" may send
   `Authorization: Bearer <key>` with `{"input","action"}` for `start`, `test` and `heartbeat`, never `clear`.
 * **UDP.** The same signed JSON as one datagram (at most 1 KB) to `emergency_udp_port` (default 47801; bound like zone
   control). It is signed only, and **nothing is ever sent back**, so the port cannot reflect traffic. Plain keys do not

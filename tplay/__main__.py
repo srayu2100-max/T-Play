@@ -111,6 +111,39 @@ def update_command(install):
         return 2
 
 
+def end_emergency_command(stop_first=False, base=None, out=print):
+    """--end-emergency: the last way out of an emergency message nobody can end (forgotten PIN, Talio not reachable).
+    Only someone signed in to this computer can run it. It refuses while T-Play is running, unless --stop-first is given:
+    then each running T-Play ends its alerts as End here (logged, reported as ended_here) and closes."""
+    import time
+
+    from PySide6 import QtCore
+
+    from . import emergency as em
+    from . import zones
+    if QtCore.QCoreApplication.instance() is None:
+        QtCore.QCoreApplication(sys.argv[:1])
+    base = base or zones.base_dir()
+    running = zones.running_zones(base)
+    if running and not stop_first:
+        out("T-Play is running on this computer (%s). Nothing was changed.\n"
+            "Run this again with --stop-first to end the emergency message and close T-Play, or close T-Play yourself first "
+            "(Task Manager on Windows, Activity Monitor on macOS, kill on Linux)."
+            % ", ".join(z or "main window" for z in running))
+        return 2
+    for zone in running:
+        zones.send(zones.zone_dir(zone, base), "end-and-quit", 3000)
+    end = time.time() + 20
+    while running and time.time() < end and zones.running_zones(base):
+        time.sleep(0.5)
+    if running and zones.running_zones(base):
+        out("T-Play did not close within 20 seconds. Close it yourself, then run this again. Nothing else was changed.")
+        return 2
+    ended = em.end_local_state(base)
+    out("Emergency state ended on this computer%s. Start T-Play again." % (": " + ", ".join(ended) if ended else " (nothing was active)"))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tplay", description="T-Play music player")
     parser.add_argument("--autoplay", action="store_true", help="start playing the saved queue at once")
@@ -124,12 +157,19 @@ def main(argv=None):
                         help="print a radio stream's station name and song, then exit (1 if none)")
     parser.add_argument("--zone", default="", metavar="NAME",
                         help="run the window for one zone, with its own queue, schedule, volume and sound output")
+    parser.add_argument("--end-emergency", action="store_true",
+                        help="last resort: end an emergency message that nobody can end, then exit (refuses while T-Play runs)")
+    parser.add_argument("--stop-first", action="store_true",
+                        help="with --end-emergency: end the message in each running T-Play and close it first")
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
 
     if args.check_update or args.update_now:
         return update_command(args.update_now)
+
+    if args.end_emergency:
+        return end_emergency_command(args.stop_first)
 
     if args.stream_info:
         from . import icy
@@ -191,6 +231,11 @@ def main(argv=None):
         if message == "show":
             window.show_window()
         elif message == "quit":
+            window.quit()
+        elif message == "end-and-quit":            # --end-emergency --stop-first
+            window.emergency.end_here_everywhere("command line")
+            window.emergency.resume_timer.stop()
+            window.emergency.clearing = False
             window.quit()
         elif message == "reload":
             window.reload_schedule()

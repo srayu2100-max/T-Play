@@ -78,3 +78,22 @@ Wayland behaviour, and a real Talio (the fake Talio mirrors the function's route
     `use_last_error`; not runnable here), L5 and L6 (written in docs/EMERGENCY.md) and L7 (the "did not happen" tests no longer rely on
     a fixed sleep) are done. **L4 skipped:** resolving a public name to check for a LAN address would need a DNS lookup in the policy
     that streams share; it is the same accepted limit as for streams, so it is left as it is.
+
+## Round 2
+
+28. **`--end-emergency` (R2-1).** With T-Play closed it ends every alert in every zone's `emergency/state.json` (kept as ended for
+    24 hours, so Talio listing it again does not bring it back), removes the shared `active`, `allclear` and `relayed` files and
+    `presenter.lock`, and changes nothing else. While T-Play runs it refuses with a message; `--stop-first` sends each running
+    T-Play the message `end-and-quit` (End here with how `command line`, reported as `ended_here`, then it closes). The
+    "last resort" steps per platform are in docs/EMERGENCY.md and the README. The screen text says an alert ended here stays
+    ended for 24 hours.
+29. **UDP (R2-2).** The per-port cap is gone. A signed datagram is always checked. More than 200 rejected datagrams in a second
+    show `fault: flooded` on the UDP inputs (cleared by the next good datagram); nothing is dropped.
+30. **Round 2 lows.** R2-L1 (ended markers 1 hour; the End here button says what it does), R2-L2 (a busy PIN bar on one monitor stops
+    every monitor re-raising; the PIN bar closes after 60 s; **not tried on a real two-monitor Windows machine**), R2-L3 (a presenter
+    that finds the lock file removed or owned by another process gives way, without deleting that file; the same-process case
+    cannot be told apart, so the test fakes the foreign owner), R2-L4 (a contact whose alert is still active starts as "fired", so a
+    release after a power cut clears it), R2-L5 (the phone's All clear uses `perform_all_clear`, so other zones' LAN alerts end too).
+    None skipped.
+31. **Contract (Talio worker).** T-Play reads `setup_version: ""` with no `setup` as an empty set-up. Talio must always send
+    `setup_version` as a string in every `emergency` object (and may send `setup: {}` when it goes from a version to `""`).

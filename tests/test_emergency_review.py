@@ -326,11 +326,38 @@ def test_m3_bad_datagrams_from_an_address_do_not_lock_that_address_out_but_http_
     for n in range(ei.FAILS_PER_ADDRESS):
         gate.verify("10.0.0.6", ei.signed_body("z" * 20, "a", "start", now=1000, nonce="%016x" % (n + 100)))
     assert gate.verify("10.0.0.6", ei.signed_body("k" * 20, "a", "start", now=1000, nonce="d" * 16))[0] == 429   # TCP: per address
-    # only the whole UDP port is capped
-    flood = [gate.verify("10.0.0.7", {"input": "a", "action": "start"}, "", udp=True)[0] for _ in range(ei.UDP_CHECKS_PER_SECOND + 5)]
-    assert flood[-1] == 429
-    clock[0] += 1.5
-    assert gate.verify("10.0.0.7", ei.signed_body("k" * 20, "a", "start", now=clock[0], nonce="e" * 16), "", udp=True)[0] == 200
+
+
+# ---- round 2 ---------------------------------------------------------------------------------------------------------------------------
+
+def test_r2_2_a_flood_of_junk_datagrams_never_blocks_a_signed_one_and_shows_a_fault(qapp, tmp_path):
+    config = [{"id": "u1", "name": "Gateway", "type": "udp", "kind": "shelter", "scope": "self"}]
+    win = make_zone(tmp_path, "Lobby")
+    win.settings.update({"emergency_inputs": config, "emergency_trigger_keys": {"u1": {"name": "g", "key": "U" * 32, "plain": False}},
+                         "emergency_udp_port": 0})
+    manager = win.emergency.inputs
+    try:
+        manager.restart()
+        listener = manager.udp
+        assert listener is not None
+        for n in range(1000):                                     # 1,000 junk datagrams in one second, from many addresses
+            listener.handle(b"junk %d" % n, "10.0.%d.%d" % (n // 250, n % 250))
+        for n in range(300):
+            listener.handle(json.dumps({"input": "u1", "action": "start", "v": 1, "ts": 1, "nonce": "%016x" % n, "sig": "00"}).encode(), "10.9.9.9")
+        QtWidgets.QApplication.processEvents()
+        assert manager.status()[0]["state"] == "fault: flooded"
+        listener.handle(json.dumps(ei.signed_body("U" * 32, "u1", "start")).encode(), "10.9.9.9")      # the real one, from a flooded address
+        assert wait_until(lambda: win.emergency.active(), 15)
+        assert manager.status()[0]["state"] == "ok" and win.emergency.active()[0]["kind"] == "shelter"
+    finally:
+        done(win)
+
+
+def test_r2_2_the_gate_has_no_cap_of_its_own():
+    gate = ei.TriggerGate(lambda: {"a": {"key": "k" * 20, "plain": False}}, lambda: 1000.0)
+    codes = {gate.verify("10.0.0.7", {"input": "a", "action": "start"}, "", udp=True)[0] for _ in range(500)}
+    assert codes == {401}
+    assert gate.verify("10.0.0.7", ei.signed_body("k" * 20, "a", "start", now=1000, nonce="e" * 16), "", udp=True)[0] == 200
 
 
 # ---- M4: a recording removed in Talio --------------------------------------------------------------------------------------------------------
@@ -442,5 +469,182 @@ def test_m6_a_contact_still_closed_after_a_restart_gives_one_alert_and_its_relea
             manager.tick(clock.now)
         assert not again.emergency.active()                                          # the release ended the restored one
         win = again
+    finally:
+        done(win)
+
+
+# ---- R2-1: the last way out --------------------------------------------------------------------------------------------------------------
+
+def make_state(base, zone=""):
+    folder = os.path.join(base, "zones", zone) if zone else base
+    state = em.EmergencyState(os.path.join(folder, "emergency"))
+    state.start(alert(id=WORDS["A"]), "talio")
+    state.start(alert(id=WORDS["B"], kind="weather", title="SEVERE WEATHER WARNING"), "local")
+    state.set_player("lb72xyz9")
+    state.note_input("in1", WORDS["B"])
+    return folder
+
+
+def test_r2_1_end_emergency_ends_the_state_on_disk_and_touches_nothing_else(tmp_path):
+    base = str(tmp_path / "home")
+    main, spa = make_state(base), make_state(base, "Spa")
+    for folder in (main, spa):
+        with open(os.path.join(folder, "settings.json"), "w") as f:
+            f.write('{"zone_name": "x"}')
+    em.write_active(base, "Main", [alert(id=WORDS["A"])])
+    with open(os.path.join(em.shared_folder(base), "presenter.lock"), "w") as f:
+        f.write("1\n")
+    ended = em.end_local_state(base)
+    assert ended == sorted([WORDS["A"], WORDS["B"]])
+    for folder in (main, spa):
+        data = json.load(open(os.path.join(folder, "emergency", "state.json")))
+        assert data["active"] == [] and data["inputs"] == {} and data["player"] == "lb72xyz9"       # nothing else is lost
+        assert data["memory"][WORDS["A"]][1] == "ended_here"
+        assert open(os.path.join(folder, "settings.json")).read() == '{"zone_name": "x"}'
+        again = em.EmergencyState(os.path.join(folder, "emergency"))
+        assert again.entries == {} and not again.start(alert(id=WORDS["A"]), "talio")         # Talio listing it does not bring it back
+    assert em.read_active(base) == [] and not os.path.exists(os.path.join(em.shared_folder(base), "presenter.lock"))
+    assert em.end_local_state(base) == []                                                     # and again does nothing
+
+
+def test_r2_1_the_command_refuses_while_t_play_runs_unless_told_to_stop_it(tmp_path, monkeypatch):
+    from tplay import __main__ as main_module
+    from tplay import zones
+    base = str(tmp_path / "home")
+    folder = make_state(base)
+    out, sent = [], []
+    monkeypatch.setattr(zones, "running_zones", lambda base=None: [""] if not sent else [])
+    monkeypatch.setattr(zones, "send", lambda folder, message, timeout_ms=800: sent.append(message) or True)
+    assert main_module.end_emergency_command(False, base=base, out=out.append) == 2
+    assert "running" in out[0] and "--stop-first" in out[0] and sent == []
+    assert json.load(open(os.path.join(folder, "emergency", "state.json")))["active"]            # nothing was changed
+    out.clear()
+    assert main_module.end_emergency_command(True, base=base, out=out.append) == 0
+    assert sent == ["end-and-quit"] and "Start T-Play again" in out[0]
+    assert json.load(open(os.path.join(folder, "emergency", "state.json")))["active"] == []
+    out.clear()
+    assert main_module.end_emergency_command(False, base=base, out=out.append) == 0 and "nothing was active" in out[0]
+
+
+def test_r2_1_the_flag_exists_and_the_screen_text_matches_the_24_hour_rule(qapp, tmp_path):
+    import subprocess
+    import sys
+    done_ = subprocess.run([sys.executable, "-m", "tplay", "--help"], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+    assert "--end-emergency" in done_.stdout and "--stop-first" in done_.stdout
+    assert "24 hours" in ui.EmergencyController.IN_TALIO and "returns if Talio" not in ui.EmergencyController.IN_TALIO
+    text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "EMERGENCY.md"), encoding="utf-8").read()
+    for words in ("Ending a message when nothing else works", "--end-emergency", "state.json", "presenter.lock", "%APPDATA%"):
+        assert words in text
+    assert "--end-emergency" in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md"), encoding="utf-8").read()
+
+
+def test_r2_1_a_running_window_ends_and_closes_on_the_stop_message(qapp, tmp_path):
+    win = make_zone(tmp_path)
+    try:
+        win.emergency.start(alert(id=WORDS["A"]), "talio")
+        win.emergency.end_here_everywhere("command line")           # what "end-and-quit" does first
+        assert not win.emergency.active() and win.emergency.state.ended_here() == [WORDS["A"]]
+        del win.quit
+        win.emergency.clearing = False
+        win.quitting = False
+        assert not win.emergency.blocking()
+    finally:
+        done(win)
+
+
+# ---- the round 2 lows ----------------------------------------------------------------------------------------------------------------------
+
+def test_r2_l2_the_pin_bar_closes_by_itself_and_every_screen_waits_while_one_is_busy(qapp, tmp_path, monkeypatch):
+    win = make_zone(tmp_path, screens=two_screens)
+    try:
+        win.settings["emergency_pin"] = "87654321"
+        win.emergency.start(alert(id=WORDS["B"]), "local")
+        first, second = win.emergency.presenter.screens
+        first.ask_pin("PIN?", lambda text: None)
+        assert first.pin_timeout.isActive() and first.pin_timeout.interval() == 60000
+        raised = []
+        monkeypatch.setattr(second, "raise_", lambda: raised.append(1))
+        second.show()
+        for _ in range(8):
+            second.on_timer()
+        assert raised == []                                         # the other monitor leaves the keyboard alone
+        first.pin_timeout.timeout.emit()
+        assert not first.pin_bar.isVisibleTo(first)
+        for _ in range(8):
+            second.on_timer()
+        assert raised                                               # and re-raises again once the PIN bar is gone
+    finally:
+        done(win)
+
+
+def test_r2_l3_a_presenter_that_lost_its_lock_stops_showing_and_does_not_delete_the_new_holders_file(qapp, tmp_path):
+    lobby = make_zone(tmp_path, "Lobby")
+    try:
+        lobby.emergency.start(alert(id=WORDS["B"]), "local")
+        presenter = lobby.emergency.presenter
+        assert presenter.holding and presenter.screens
+        path = presenter.lock_path
+        os.remove(path)
+        with open(path, "w") as f:
+            f.write("1\nsomeone\nelsewhere\n")                    # another process's lock file
+        presenter.still_ours = lambda: False                           # (a second process cannot be made here)
+        presenter.try_lock = lambda force=False: False                 # and it keeps the lock
+        assert presenter.refresh(force=True) is False
+        assert presenter.screens == [] and not presenter.holding
+        assert os.path.exists(path) and open(path).read().startswith("1\n")      # its file was not removed
+        assert presenter.orphans
+    finally:
+        done(lobby)
+
+
+def test_r2_l4_a_contact_that_opened_during_a_power_cut_clears_the_restored_alert(qapp, tmp_path):
+    from test_emergency_inputs import Clock as FakeClock, FakeReader
+    clock, readers = FakeClock(), {}
+    cfg = [{"id": "in1", "name": "Relay", "type": "serial", "device": "COM4", "line": "cts", "kind": "fire", "scope": "self",
+            "steady_ms": 500, "on_release": "clear"}]
+    win = make_zone(tmp_path, "Lobby")
+    win.settings["emergency_inputs"] = cfg
+    win.emergency.start(alert(id=WORDS["B"]), "local")
+    win.emergency.state.note_input("in1", WORDS["B"])
+    win.emergency.allclear_s = 0.05
+    manager = win.emergency.inputs
+    try:
+        manager.close()
+        manager.clock, manager.poll = clock, False
+        manager.reader_factory = lambda c: readers.setdefault(c["id"], FakeReader(c))
+        manager.restart()
+        readers["in1"].level = False                                # the contact is open (it opened while T-Play was off)
+        for _ in range(4):
+            clock.now += 0.5
+            manager.tick(clock.now)
+        assert not win.emergency.active()
+    finally:
+        done(win)
+
+
+def test_r2_l5_the_phone_all_clear_also_ends_lan_alerts_of_the_other_zones(qapp, tmp_path):
+    lobby, spa = make_zone(tmp_path, "Lobby"), make_zone(tmp_path, "Spa")
+    spa.emergency.allclear_s = lobby.emergency.allclear_s = 0.05
+    try:
+        lobby.emergency.start(alert(id=WORDS["A"]), "talio")           # the phone's own zone has only a Talio alert
+        spa.emergency.start(alert(id=WORDS["B"], kind="weather", title="SEVERE WEATHER WARNING"), "lan")
+        lobby.emergency.housekeeping()
+        lobby.remote_emergency("emergency_clear", {"_role": "manager"})
+        spa.emergency.housekeeping()
+        assert not spa.emergency.active() and [a["id"] for a in lobby.emergency.active()] == [WORDS["A"]]
+    finally:
+        done(lobby, spa)
+
+
+def test_r2_l1_the_ended_markers_are_kept_for_an_hour_only(qapp, tmp_path):
+    win = make_zone(tmp_path)
+    try:
+        em.write_marker(win.emergency.base_dir, "ended", WORDS["A"], {"how": "pin"}, clock=lambda: time.time() - 7200)
+        win.emergency.start(alert(id=WORDS["A"]), "local")
+        win.emergency.housekeeping()
+        assert win.emergency.state.has(WORDS["A"])                     # a two-hour-old marker no longer ends it
+        screen = win.emergency.presenter.screens[0]
+        assert "24 hours" in screen.end_button.toolTip() or "every zone" in screen.end_button.toolTip()
     finally:
         done(win)

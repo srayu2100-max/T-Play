@@ -2333,7 +2333,10 @@ class MainWindow(QtWidgets.QMainWindow):
         problem = self.emergency.all_clear_problem()
         if problem:
             raise ValueError(problem)          # everything active came from Talio: only Talio (or End here on the computer) ends it
-        self.emergency.clear_alerts(ids, by=who, false_alarm=value.get("false_alarm") is True)
+        if ids:
+            self.emergency.clear_alerts(ids, by=who, false_alarm=value.get("false_alarm") is True)
+        else:                                  # every non-Talio alert of this computer, as the full screen does
+            self.emergency.perform_all_clear(who, value.get("false_alarm") is True)
         return self.emergency.status()
 
     def remote_link(self):

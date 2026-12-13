@@ -135,7 +135,7 @@ class HoldButton(QtWidgets.QAbstractButton):
         seconds = self.hold_ms / 1000
         self.setAccessibleName(self.text())
         self.setAccessibleDescription("Hold for %g seconds. Letting go early cancels." % seconds)
-        self.setToolTip("Hold for %g seconds" % seconds)
+        self.setToolTip("Hold for %g seconds" % seconds + ((". " + self.help) if getattr(self, "help", "") else ""))
 
     def set_hold_ms(self, hold_ms):
         self.hold_ms = int(hold_ms)
@@ -337,6 +337,8 @@ class EmergencyScreen(QtWidgets.QWidget):
         self.footer.setText(HONESTY_SHORT)
         self.end_button = HoldButton("End here on this computer", end_hold_ms, clock, colour="#3a3a3a", parent=self)
         self.end_button.setMinimumHeight(48)
+        self.end_button.help = "Ends this message on every zone of this computer for 24 hours. Other computers and Talio are not told it is over."
+        self.end_button.describe()
         self.end_button.held.connect(self.end_requested)
         self.clear_button = HoldButton("All clear for everyone", end_hold_ms, clock, colour="#1B5E20", parent=self)
         self.clear_button.setMinimumHeight(48)
@@ -366,6 +368,10 @@ class EmergencyScreen(QtWidgets.QWidget):
         self.say_label = self._text(bold=True)
         self.say_label.setVisible(False)
         self.pin_callback = None
+        self.busy_check = None                 # the presenter's "is any screen of this computer busy"
+        self.pin_timeout = QtCore.QTimer(self)
+        self.pin_timeout.setSingleShot(True)
+        self.pin_timeout.timeout.connect(self.pin_close)
         self.pin_field.returnPressed.connect(self.pin_done)
         self.pin_ok.clicked.connect(self.pin_done)
         self.pin_cancel.clicked.connect(self.pin_close)
@@ -497,6 +503,7 @@ class EmergencyScreen(QtWidgets.QWidget):
     def ask_pin(self, prompt, callback):
         """Show the PIN field on this window; callback(text or None) runs when OK or Cancel is pressed."""
         self.pin_callback = callback
+        self.pin_timeout.start(60000)          # an abandoned PIN field must not stop the window being kept on top for good
         self.pin_prompt.setText(prompt)
         self.pin_field.clear()
         self.pin_bar.setVisible(True)
@@ -511,6 +518,7 @@ class EmergencyScreen(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(8000, lambda: self.say_label.setVisible(False) if self.say_label.text() == text else None)
 
     def pin_close(self):
+        self.pin_timeout.stop()
         callback, self.pin_callback = self.pin_callback, None
         self.pin_field.clear()
         self.pin_bar.setVisible(False)
@@ -518,6 +526,7 @@ class EmergencyScreen(QtWidgets.QWidget):
             callback(None)
 
     def pin_done(self):
+        self.pin_timeout.stop()
         callback, self.pin_callback = self.pin_callback, None
         text = self.pin_field.text()
         self.pin_field.clear()
@@ -536,7 +545,7 @@ class EmergencyScreen(QtWidgets.QWidget):
             self.apply_style()
             if self.beats % 4 == 0:
                 self.refresh_info()
-        if self.beats % 4 == 0 and self.isVisible() and not self.busy():     # kept on top: other windows may have come up
+        if self.beats % 4 == 0 and self.isVisible() and not self.busy() and not (self.busy_check and self.busy_check()):     # kept on top: other windows may have come up
             self.raise_()                         # raise only: taking the keyboard back moved the focus between monitors
 
     def place(self):
@@ -594,6 +603,7 @@ class Presenter(QtCore.QObject):
         self.lock = QtCore.QLockFile(self.lock_path)
         self.lock.setStaleLockTime(0)         # a lock goes stale only when its process is gone, never by the clock (a clock jump made two presenters)
         self.holding = False
+        self.orphans = []
         self.screens = []                 # EmergencyScreen, one per monitor
         self.player = None
         self.audio_key = None
@@ -614,6 +624,30 @@ class Presenter(QtCore.QObject):
             self.holding = True
         return self.holding
 
+    def still_ours(self):
+        if not os.path.exists(self.lock_path):
+            return False
+        try:
+            info = self.lock.getLockInfo()
+        except Exception:
+            return True
+        if isinstance(info, tuple) and len(info) == 4:         # (ok, pid, host, app) in some bindings, (pid, host, app) in others
+            ok, pid = info[0], info[1]
+        elif isinstance(info, tuple) and info and isinstance(info[0], int):
+            ok, pid = True, info[0]
+        else:
+            return True                                    # no readable info: do not give up the lock
+        return not ok or pid == os.getpid()
+
+    def lose_lock(self):
+        """Another process (or nobody) has the lock file now: stop showing and playing without removing that file. The old
+        lock object is kept, never unlocked, because unlocking would delete the new holder's file."""
+        self.orphans.append(self.lock)
+        self.lock = QtCore.QLockFile(self.lock_path)
+        self.lock.setStaleLockTime(0)
+        self.holding = False
+        self.release()
+
     def valid_clear(self):
         """The All clear that is being shown now, or None."""
         now = self.clock()
@@ -629,12 +663,10 @@ class Presenter(QtCore.QObject):
             if self.holding:
                 self.release()
             return False
+        if self.holding and not self.still_ours():      # the lock file was removed or taken by another process: give way, then try again
+            self.lose_lock()
         if not self.try_lock(force):
             return False
-        if not os.path.exists(self.lock_path):      # the file was removed under us: take the lock again (or give way)
-            self.holding = False
-            if not self.try_lock(True):
-                return False
         if union:
             self.present(union)
         else:
@@ -664,10 +696,15 @@ class Presenter(QtCore.QObject):
                     self.screens[index].place()
                 continue
             screen = EmergencyScreen(qscreen, self.controller.end_hold_s() * 1000)
+            screen.busy_check = self.any_busy
             screen.end_requested.connect(lambda screen=screen: self.controller.screen_end_requested(screen))
             screen.clear_requested.connect(lambda screen=screen: self.controller.screen_clear_requested(screen))
             self.screens.append(screen)
             screen.place()
+
+    def any_busy(self):
+        """A hold or a PIN entry is going on on any screen of this computer: none of them may raise itself now."""
+        return any(screen.busy() for screen in self.screens)
 
     def screens_changed(self, *_args):
         if self.holding:
@@ -1067,7 +1104,7 @@ class EmergencyController(QtCore.QObject):
 
     # -- ending
     IN_TALIO = ("This alert came from Talio. Give the All clear in Talio, or use End here on this computer "
-                "(the message returns if Talio still lists it).")
+                "(it stays ended on this computer for 24 hours).")
 
     def clear_alerts(self, ids=None, by="", text="", false_alarm=False, relay=True, source_info=None):
         """An All clear given here: ends the alerts that this computer or this network started, shows ALL CLEAR, then
@@ -1361,7 +1398,7 @@ class EmergencyController(QtCore.QObject):
         em.write_active(self.base_dir, self.zone_name(), [dict(a) for a in self.state.active()])
         if self.clearing or self.presenter.holding:
             self.presenter.refresh()
-        for ident, mark in em.read_markers(self.base_dir, "ended").items():
+        for ident, mark in em.read_markers(self.base_dir, "ended", max_age=3600).items():
             if self.state.has(ident):
                 self.state.end_here(ident, "computer")
                 self.log("emergency: %s was ended on this computer from another zone's screen" % ident)

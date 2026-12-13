@@ -32,7 +32,7 @@ LINES = ("cts", "dsr", "dcd", "ri")
 MAX_SKEW_S = 300                      # the same window as zone control
 FAILS_PER_ADDRESS = 5                 # wrong signatures per minute from one address: then it is locked for a minute
 LOCK_S = 60
-UDP_CHECKS_PER_SECOND = 50            # UDP source addresses can be forged: no lock per address, only this cap on all datagrams
+UDP_FLOOD_PER_SECOND = 200            # more rejected datagrams than this in a second: the input shows `fault: flooded` (nothing is dropped)
 ACCEPTED_PER_MINUTE = 10              # accepted actions per input per minute
 MAX_DATAGRAM = 1024
 ORIGIN_OF = {"udp": "udp", "http": "lan_trigger", "serial": "contact", "gpio": "contact"}
@@ -85,15 +85,10 @@ class TriggerGate:
 
     def verify(self, ip, data, bearer="", udp=False):
         """(http status, text, input id, action). 200 only for a genuine, fresh, allowed trigger. A UDP datagram is
-        never locked out by address (the address may be forged); only the whole UDP port is capped per second."""
+        never locked out by address (the address may be forged) and never capped: a signature check costs microseconds."""
         now = self.clock()
         with self.lock:
-            if udp:
-                self.udp_times = [t for t in getattr(self, "udp_times", []) if now - t < 1.0]
-                if len(self.udp_times) >= UDP_CHECKS_PER_SECOND:
-                    return 429, "Too many datagrams.", "", ""
-                self.udp_times.append(now)
-            elif self.locked.get(ip, 0) > now:
+            if not udp and self.locked.get(ip, 0) > now:
                 return 429, "Too many wrong signatures from this address: wait a minute.", "", ""
         if not isinstance(data, dict):
             return 400, "Send a JSON object.", "", ""
@@ -144,8 +139,10 @@ class UdpListener:
     """Listens for signed trigger datagrams (one JSON object, at most 1 KB). Never answers, so the port cannot be
     used to bounce traffic at someone else. port 0 picks a free port (tests)."""
 
-    def __init__(self, host, port, gate, on_event):
-        self.gate, self.on_event = gate, on_event
+    def __init__(self, host, port, gate, on_event, on_flood=None, clock=time.monotonic):
+        self.gate, self.on_event, self.on_flood, self.clock = gate, on_event, on_flood, clock
+        self.rejected = []                 # times of recent rejected datagrams
+        self.flood_told = -1e9
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.5)
         self.sock.bind((host or "0.0.0.0", port))
@@ -162,15 +159,26 @@ class UdpListener:
                 continue
             except OSError:
                 return
-            if len(data) > MAX_DATAGRAM:
-                continue
+            self.handle(data, address[0])
+
+    def handle(self, data, ip):
+        """One datagram. A good one is always checked and acted on; the rejected ones are only counted, to show a fault."""
+        code, input_id, action = 400, "", ""
+        if len(data) <= MAX_DATAGRAM:
             try:
                 body = json.loads(data.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
-                continue
-            code, _text, input_id, action = self.gate.verify(address[0], body, "", udp=True)
-            if code == 200:
-                self.on_event(input_id, action, "udp")
+                body = None
+            if body is not None:
+                code, _text, input_id, action = self.gate.verify(ip, body, "", udp=True)
+        if code == 200:
+            self.on_event(input_id, action, "udp")
+            return
+        now = self.clock()
+        self.rejected = [t for t in self.rejected if now - t < 1.0] + [now]
+        if len(self.rejected) > UDP_FLOOD_PER_SECOND and now - self.flood_told > 10 and self.on_flood is not None:
+            self.flood_told = now
+            self.on_flood()
 
     def close(self):
         self.stopped = True
@@ -522,6 +530,7 @@ class InputManager(QtCore.QObject):
     """The inputs of one window: the network trigger (HTTP, UDP) and, for relay contacts, the readers."""
 
     changed = QtCore.Signal()
+    flooded = QtCore.Signal()                          # from the UDP thread: many rejected datagrams in a second
     event_arrived = QtCore.Signal(str, str, str)       # input id, action, how (from the UDP thread to the window's thread)
 
     def __init__(self, controller, clock=time.time, reader_factory=None, poll=True):
@@ -538,6 +547,7 @@ class InputManager(QtCore.QObject):
         self.udp = None
         self.gate = TriggerGate(self.keys, clock)
         self.event_arrived.connect(self.handle_action)
+        self.flooded.connect(self.show_flood)
         self.fault_text = ""
 
     # -- what is configured
@@ -589,11 +599,18 @@ class InputManager(QtCore.QObject):
             return
         try:
             self.udp = UdpListener(self.settings()["control_bind"].strip(), int(self.settings()["emergency_udp_port"]), self.gate,
-                                   lambda input_id, action, how: self.event_arrived.emit(input_id, action, how))
+                                   lambda input_id, action, how: self.event_arrived.emit(input_id, action, how),
+                                   lambda: self.flooded.emit())
         except OSError as error:
             for state in self.states.values():
                 if state.cfg["type"] == "udp":
                     state.set_state("fault", "the UDP port could not be opened: %s" % error)
+
+    def show_flood(self):
+        for state in self.states.values():
+            if state.cfg["type"] == "udp" and not state.cfg["off"]:
+                state.set_state("fault", "flooded")           # cleared by the next good datagram of that input
+        self.changed.emit()
 
     def close(self):
         self.timer.stop()
@@ -625,8 +642,7 @@ class InputManager(QtCore.QObject):
             except Exception as error:
                 self.states[ident].set_state("fault", "%s" % error)
                 continue
-            self.contacts[ident] = {"cfg": cfg, "reader": reader, "logic": ContactLogic(cfg["steady_ms"], cfg["on_release"]),
-                                    "retry": 0.0, "open": False}
+            self.contacts[ident] = {"cfg": cfg, "reader": reader, "logic": self.new_logic(cfg), "retry": 0.0, "open": False}
         if self.contacts or any(c["heartbeat_min"] for c in configs if c["type"] in TRIGGER_TYPES and not c["off"]):
             if self.poll:
                 self.timer.start()
@@ -677,9 +693,16 @@ class InputManager(QtCore.QObject):
         contact["open"] = False
         contact["reader"].close()
         contact["retry"] = now + RETRY_S
-        contact["logic"] = ContactLogic(contact["cfg"]["steady_ms"], contact["cfg"]["on_release"])     # starts again when it is back
+        contact["logic"] = self.new_logic(contact["cfg"])     # starts again when it is back
         state.set_state("fault", reason)
         return []
+
+    def new_logic(self, cfg):
+        """A contact whose alert is still active (a restart, a power cut) starts as "already fired", so its release
+        clears that alert (on_release: clear) and a closed contact does not raise a second one."""
+        logic = ContactLogic(cfg["steady_ms"], cfg["on_release"])
+        logic.fired = self.live_alert(cfg["id"])
+        return logic
 
     def live_alert(self, input_id):
         ident = self.controller.raised_by.get(input_id)
