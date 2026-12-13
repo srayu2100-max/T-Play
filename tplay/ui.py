@@ -2460,6 +2460,73 @@ class MainWindow(QtWidgets.QMainWindow):
         status["settings"] = settings
         return status
 
+    RESTART_MAX_AGE_S = 300          # a restart command older than this is ignored
+    RESTART_COOLDOWN_S = 120         # and so is a second one this soon after a restart (no restart loop)
+    RESTART_FILE = "talio-restart.json"
+
+    def talio_restart(self, command):
+        """Talio's "restart": check that the command is fresh and new, remember it on disk (the new copy has no
+        memory of this one), then start the new copy. It waits for this one to exit. Raises ValueError to refuse."""
+        import json
+        from . import applog
+        ident = str(command.get("id") or "")
+        at = command.get("at")
+        if at not in (None, ""):                                  # Talio says when the command was made
+            try:
+                made = dt.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+                if made.tzinfo is None:
+                    made = made.replace(tzinfo=dt.timezone.utc)
+            except ValueError:
+                raise ValueError("Restart ignored: its time is not valid.")
+            if (dt.datetime.now(dt.timezone.utc) - made).total_seconds() > self.RESTART_MAX_AGE_S:
+                raise ValueError("Restart ignored: the command is older than 5 minutes.")
+        path = os.path.join(self.settings.directory, self.RESTART_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            record = {}
+        seen = [x for x in record.get("seen", []) if isinstance(x, str)]
+        last = record.get("last", 0) if isinstance(record.get("last", 0), (int, float)) else 0
+        if ident and ident in seen:
+            raise ValueError("Restart ignored: this command was already handled.")
+        if 0 <= time.time() - last < self.RESTART_COOLDOWN_S:
+            raise ValueError("Restart ignored: T-Play restarted a moment ago.")
+        try:
+            with open(path, "w", encoding="utf-8") as f:                 # before anything else, so a loop is never possible
+                json.dump({"seen": (seen + [ident] if ident else seen)[-20:], "last": time.time()}, f)
+        except OSError as error:
+            raise ValueError("Restart ignored: T-Play cannot write its settings folder (%s)." % error)
+        self.player.stop()
+        self.save_queue()
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        background = "--background" if (self.isHidden() or self.isMinimized()) else None
+        try:
+            zones.relaunch(os.getpid(), self.zone, ["--autoplay"] + ([background] if background else []))
+        except OSError as error:
+            raise ValueError("T-Play could not start again: %s" % error)
+        applog.write("Restart asked by Talio (%s): closing; a new T-Play starts." % (ident or "no id"))
+        self.restarting = True
+
+    def finish_restart(self):
+        """Close this copy after a restart was accepted and its result is queued: the closing message to Talio carries it."""
+        if not getattr(self, "restarting", False):
+            return
+        self.release_instance()
+        QtCore.QTimer.singleShot(300, self.quit)
+
+    def release_instance(self):
+        """Free this zone's one-copy lock now, so the new copy can take it."""
+        server = getattr(self, "instance_server", None)
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
+
     def run_talio_command(self, action, value):
         if action == "check_update":
             self.check_for_updates(manual=False)

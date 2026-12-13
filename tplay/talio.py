@@ -43,7 +43,7 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s", "keep_awake", "volume_bands")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track",
-            "resume_schedule")
+            "resume_schedule", "restart")
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
 RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
           "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40),
@@ -387,8 +387,13 @@ class Connection(QtCore.QObject):
         try:
             if action not in COMMANDS:
                 raise ValueError("Unknown command: %s" % action)
-            self.window.run_talio_command(action, value)
+            if action == "restart":
+                self.window.talio_restart(command)          # checks the command, starts the new copy; the old one closes after this result is queued
+            else:
+                self.window.run_talio_command(action, value)
             self.results.append({"id": ident, "ok": True, "error": ""})
+            if action == "restart":
+                self.window.finish_restart()                # closes this copy: the "ok" goes to Talio with the closing message
         except Exception as error:
             self.results.append({"id": ident, "ok": False, "error": str(error)})
 

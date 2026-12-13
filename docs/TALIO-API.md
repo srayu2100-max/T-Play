@@ -143,6 +143,7 @@ returns `{"id", "ok", "error"}` in the next sync's `results`.
 | `announce` | announcement name or id, or a sound file / link | Play it now over the music. |
 | `check_update` | — | Look for a new T-Play release now (installs it if automatic updates are on). |
 | `backup_now` | — | Copy the settings of every zone on that computer to its backups folder. |
+| `restart` | — | Close T-Play on that computer cleanly (stop playing, save, free the one-copy lock) and start it again as a new process, playing again. Music stops for about a minute. Only this zone's window restarts. It cannot start a closed or sleeping computer. Add `"at"` (ISO time the command was made) to the command: a restart older than 5 minutes, one already handled (same `id`), or one within 2 minutes of an earlier restart is refused with `"ok": false`, so a restart can never loop. The `"ok"` result goes to Talio in the closing (`shutdown`) message. Needs T-Play 0.6.1 or newer (Talio disables the button for older versions). |
 
 Unknown actions come back with `"ok": false`.
 
