@@ -334,7 +334,9 @@ def test_a_fake_answer_cannot_move_the_controllers_clock(qapp, monkeypatch):
             fake.shutdown()
             fake.server_close()
     # A real player's signed answer is believed, but an offset beyond an hour is not, even when signed.
-    server = netcontrol.ControlServer(KEY, lambda: {"zone": "Lobby"}, lambda a_, v: {})
+    # (a port chosen by the system, on 127.0.0.1 only: on Windows and macOS a leftover listener from an earlier test
+    # on zone control's usual port could otherwise answer instead of this server)
+    server = netcontrol.ControlServer(KEY, lambda: {"zone": "Lobby"}, lambda a_, v: {}, ports=[0], host="127.0.0.1")
     address = "127.0.0.1:%d" % server.port
     real = netcontrol._clock
     try:

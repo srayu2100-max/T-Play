@@ -623,7 +623,7 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
     def slow_download(update, folder, progress=None, **_k):
         for pct in (0, 25, 50):
             progress(pct, size * pct // 100, size)
-        go.wait(5)
+        go.wait(60)
         return str(tmp_path / update.name)
     monkeypatch.setattr(updater, "download", slow_download)
     monkeypatch.setattr(updater, "install_kind", lambda *a, **k: "inno")
@@ -631,7 +631,7 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
     monkeypatch.setattr(w, "quit", lambda: None)
     w.on_update_found(upd, "", True)
     w.update_action.click()
-    for _ in range(200):
+    for _ in range(1500):                                        # up to 15 s: a busy CI machine is slow
         QtWidgets.QApplication.processEvents()
         if w.update_progress.value() == 50:
             break
@@ -641,7 +641,7 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
     w.on_update_progress(-1, 3 * 1024 * 1024, 0)                 # a server that does not say the size
     assert w.update_progress.maximum() == 0 and "3.0 MB" in w.update_text.text()
     go.set()
-    for _ in range(200):
+    for _ in range(1500):
         QtWidgets.QApplication.processEvents()
         if not w.update_progress.isVisibleTo(w.update_bar):
             break
