@@ -7,13 +7,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 
 import pytest
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "packaging", "player-box", "setup-player-box.sh")
-pytestmark = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("curl") and shutil.which("python3")),
-                                reason="needs bash, curl and python3")
+pytestmark = pytest.mark.skipif(sys.platform == "win32" or not (shutil.which("bash") and shutil.which("curl") and shutil.which("python3")),
+                                reason="needs bash, curl and python3 (on Windows, bash is the WSL launcher)")
 
 
 @pytest.fixture

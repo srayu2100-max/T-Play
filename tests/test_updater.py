@@ -326,6 +326,7 @@ def run_mac_helper(tmp_path, signed_old, new_ok):
     return out, (target / "marker").read_text().strip()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the macOS helper with /bin/sh")
 def test_the_mac_helper_keeps_gatekeepers_checks(tmp_path):
     assert "xattr" not in updater.MAC_HELPER and "codesign --verify --deep --strict" in updater.MAC_HELPER
     out, marker = run_mac_helper(tmp_path / "a", signed_old=True, new_ok=False)

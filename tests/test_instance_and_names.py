@@ -26,13 +26,18 @@ unix_only = pytest.mark.skipif(sys.platform == "win32", reason="Linux and macOS 
 
 @unix_only
 def test_the_socket_lives_in_a_folder_only_this_user_can_write_to(tmp_path, monkeypatch):
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    name = zones.socket_name(str(tmp_path / "config"))
-    assert os.path.dirname(name) == str(runtime) and name.endswith(".sock") and len(name) < 100
-    runtime.chmod(0o777)                                         # another user could add a socket here: not used
-    assert os.path.dirname(zones.socket_name(str(tmp_path / "config"))) != str(runtime)
+    import shutil
+    import tempfile
+    # a short path under /tmp: a unix socket path must stay under 100 bytes, and macOS test folders are far longer
+    runtime = tempfile.mkdtemp(prefix="tp", dir="/tmp")
+    try:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+        name = zones.socket_name(str(tmp_path / "config"))
+        assert os.path.dirname(name) == runtime and name.endswith(".sock") and len(name) < 100
+        os.chmod(runtime, 0o777)                                 # another user could add a socket here: not used
+        assert os.path.dirname(zones.socket_name(str(tmp_path / "config"))) != runtime
+    finally:
+        shutil.rmtree(runtime, ignore_errors=True)
 
 
 @unix_only
