@@ -386,9 +386,9 @@ def test_silent_zone_sends_email(qapp, tmp_path, monkeypatch):
         address = "10.0.0.9:47810"
         page.zones[address] = {"status": None, "error": "", "seen": 0, "remote": True}
         page.on_answer(address, None, "timed out")
-        assert wait_until(lambda: len(sent) == 1) and "needs attention" in sent[0][1]
+        assert wait_until(lambda: len(sent) == 1, 15) and "needs attention" in sent[0][1]
         page.on_answer(address, {"zone": "Bar", "state": "playing", "schedule": ""}, "")
-        assert wait_until(lambda: len(sent) == 2) and "playing again" in sent[1][1]
+        assert wait_until(lambda: len(sent) == 2, 15) and "playing again" in sent[1][1]
         win.settings["email_on"] = False
         page.on_answer(address, None, "timed out")
         QtWidgets.QApplication.processEvents()

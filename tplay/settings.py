@@ -85,6 +85,21 @@ DEFAULTS = {
     "allow_private_streams": False,   # Talio and controllers may start streams from this network's own addresses (see sources.py)
     "update_blocked_version": "",     # a release this copy cannot install by itself (needs an administrator): not downloaded again
     "talio_join_code": "",        # the location's join code from Talio: joins that location at once, already approved
+    # Emergency announcement (docs/EMERGENCY.md). Not a certified fire alarm.
+    "emergency_on": True,         # receive emergency messages (only this computer's owner can switch it off)
+    "emergency_volume": 85,       # percent; ignores the volume limit, volume bands, room noise and ducking
+    "emergency_outputs": "all",   # "all" sound outputs, "zone" (this zone's own output) or a list of output ids
+    "emergency_texts": {},        # kind -> {"title", "text", "text2"} from Talio
+    "emergency_audio": {},        # kind -> https link of the recording, from Talio
+    "emergency_sounds": {},       # kind -> file name of the cached recording (managed by T-Play)
+    "emergency_hold_ms": 2000,    # how long "Hold to send" is held (1000-5000)
+    "emergency_send_pin": "auto", # ask for a PIN before sending from this computer: "auto", "pin" or "none"
+    "emergency_pin": "",          # separate PIN (6-8 digits) for the phone remote's emergency role and End here
+    "emergency_inputs": [],       # relay, serial, GPIO, UDP and network inputs (see emergency_inputs.py)
+    "emergency_trigger_keys": {}, # input id -> {"name", "key", "plain"}: never sent to Talio, never exported
+    "emergency_udp_port": 47801,
+    "remote_staff_emergency": False,   # the phone remote's staff PIN may also send an emergency message
+    "emergency_setup_version": "", # the emergency set-up version last received from Talio
 }
 
 
@@ -161,14 +176,16 @@ PLAN_KEYS = ("schedule", "schedule_on", "use_hours", "hours", "closed_mode", "an
 # Left out of an exported settings file: they belong to one computer (sound card, zone window, startup).
 NOT_EXPORTED = ("audio_output", "audio_output_name", "zone_name", "start_at_login", "smtp_password",
                 "telegram_token", "line_token", "noise_device", "talio_token", "talio_config_version",
-                "talio_join_code", "volume_before_closed", "staff_pin", "manager_pin", "update_blocked_version", "zone_id")
+                "talio_join_code", "volume_before_closed", "staff_pin", "manager_pin", "update_blocked_version", "zone_id",
+                "emergency_pin", "emergency_inputs", "emergency_trigger_keys", "emergency_sounds", "emergency_setup_version")
 # A settings file is passed around between venues, so a crafted one must not be able to point this computer at
 # another Talio (the device token would follow), switch on remote control with a key or PIN it knows, or send mail
 # (and the saved password) to another server. These are taken from a file only when the owner agrees to each group
 # in the import dialog (default: no), and a new Talio address starts with a new device key.
 NEVER_IMPORTED = ("talio_url", "talio_on", "control_on", "control_bind", "network_key", "remote_on", "staff_pin",
                   "manager_pin", "allow_private_streams", "start_at_login", "email_provider", "smtp_host", "smtp_port",
-                  "smtp_security", "smtp_user", "smtp_from")
+                  "smtp_security", "smtp_user", "smtp_from", "emergency_on", "emergency_pin", "emergency_inputs",
+                  "emergency_trigger_keys", "emergency_udp_port", "remote_staff_emergency", "emergency_send_pin")
 
 
 def accepts(key, value):

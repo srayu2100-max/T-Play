@@ -137,7 +137,11 @@ class Server(ThreadingHTTPServer):
 PIN_HEADER = "X-TPlay-PIN"
 # What each phone-remote role may do. Managers may also change the music.
 STAFF_ACTIONS = ("play", "pause", "next", "previous", "volume", "mute")
-MANAGER_ACTIONS = STAFF_ACTIONS + ("play_playlist", "play_stream", "announce")
+# The emergency announcement (docs/EMERGENCY.md): the manager and the separate emergency PIN may send and end one; the
+# emergency PIN may do nothing else; staff only see it (unless "remote_staff_emergency" lets them send one too).
+EMERGENCY_ACTIONS = ("emergency_start", "emergency_clear", "emergency_status")
+MANAGER_ACTIONS = STAFF_ACTIONS + ("play_playlist", "play_stream", "announce") + EMERGENCY_ACTIONS
+EMERGENCY_STATUS_KEYS = ("zone", "outlet", "version", "state", "emergency_banner", "role", "can_send")
 
 
 def remote_page():
@@ -161,11 +165,14 @@ class ControlServer:
     """The small web service of one T-Play window. status() and command() run on the window's thread."""
 
     def __init__(self, key, status, command, ports=range(FIRST_PORT, LAST_PORT + 1), pins=None, host="0.0.0.0",
-                 remote_command=None, alert=None, zone_id=""):
+                 remote_command=None, alert=None, zone_id="", staff_extra=None, trigger=None):
         """pins: a function returning {pin: "staff" or "manager"} for the phone remote (or None: no remote).
         host: the network card address to listen on ("0.0.0.0": all of them).
         remote_command: what the phone remote's commands run (default: command); may refuse with PermissionError.
-        alert: called with a text when too many wrong PINs have locked the phone remote for a while."""
+        alert: called with a text when too many wrong PINs have locked the phone remote for a while.
+        staff_extra: a function returning more actions the staff PIN may use (emergency_start, when the owner allows it).
+        trigger: (verify, run) for POST /trigger: verify(ip, data, bearer) -> (status, answer, input id, action) runs on the
+        server's thread; run(input id, action) runs on the window's thread."""
         self.key = key
         self.zone_id = zone_id or secrets.token_hex(8)      # this zone's own name for signed requests (see request())
         self.pins = pins
@@ -181,6 +188,8 @@ class ControlServer:
         self.bridge = Bridge()
         self.status_func, self.command_func = status, command
         self.remote_func = remote_command or command
+        self.staff_extra = staff_extra
+        self.trigger = trigger
         self.httpd = None
         server = self
 
@@ -258,6 +267,10 @@ class ControlServer:
 
             def _remote_status(self, role):
                 status = dict(server.bridge.run(server.status_func), role=role)
+                status["can_send"] = role in ("manager", "emergency") or \
+                    "emergency_start" in tuple(server.staff_extra() if server.staff_extra else ())
+                if role == "emergency":              # this PIN sees the emergency part only
+                    return {k: v for k, v in status.items() if k in EMERGENCY_STATUS_KEYS}
                 if role != "manager":
                     status.pop("playlists", None)
                     status.pop("streams", None)
@@ -292,6 +305,23 @@ class ControlServer:
                 except Exception as error:
                     self._reply(500, {"error": str(error)})
 
+            def _trigger(self):
+                """A network input (a building system, a script) starts or ends an emergency message. It signs with its
+                own key, never the network key; what the message says comes from this computer's settings."""
+                try:
+                    data = json.loads(self._read_body(4096) or b"{}")
+                except (ValueError, UnicodeDecodeError):
+                    return self._reply(400, {"error": "Send JSON."})
+                verify, run = server.trigger
+                code, answer, input_id, action = verify(self.client_address[0], data, self.headers.get("Authorization", ""))
+                if code != 200:
+                    return self._reply(code, answer)
+                try:
+                    server.bridge.run(lambda: run(input_id, action))
+                except Exception as error:
+                    return self._reply(500, {"error": str(error)})
+                self._reply(200, answer)
+
             def do_POST(self):
                 if self.path == "/remote/login" and server.pins is not None:
                     if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
@@ -314,9 +344,17 @@ class ControlServer:
                     try:
                         data = json.loads(self._read_body(16 * 1024) or b"{}")
                         action, value = str(data.get("action", "")), data.get("value")
-                        allowed = MANAGER_ACTIONS if role == "manager" else STAFF_ACTIONS
+                        if role == "manager":
+                            allowed = MANAGER_ACTIONS
+                        elif role == "emergency":
+                            allowed = EMERGENCY_ACTIONS
+                        else:
+                            allowed = STAFF_ACTIONS + ("emergency_status",) + tuple(server.staff_extra() if server.staff_extra else ())
                         if action not in allowed:
                             return self._reply(403, {"error": "Your PIN may not do that."})
+                        if action.startswith("emergency_"):
+                            value = dict(value) if isinstance(value, dict) else {}
+                            value["_role"] = role
                         server.bridge.run(lambda: server.remote_func(action, value))
                         self._reply(200, self._remote_status(role))
                     except PermissionError as error:
@@ -324,6 +362,8 @@ class ControlServer:
                     except Exception as error:
                         self._reply(400, {"error": str(error)})
                     return
+                if self.path == "/trigger" and server.trigger is not None:
+                    return self._trigger()
                 if self.path != "/command":
                     return self._reply(404, {"error": "not found"})
                 try:
