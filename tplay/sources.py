@@ -289,3 +289,24 @@ def filter_config(values, policy, previous=None):
         out["stream_low_links"] = {k: v for k, v in out["stream_low_links"].items()
                                   if keep(k, "stream") and keep(v, "low-data link")}
     return out, refused
+
+
+EMERGENCY_EXTENSIONS = ("mp3", "m4a", "aac", "wav", "ogg", "opus", "flac")
+
+
+def emergency_file_ok(path, folder):
+    """True only for a regular file that lies inside the emergency folder and has an audio extension: no "..", and
+    no link that leads out of the folder. This is all the emergency player will play (besides the generated chime,
+    which is also a file in that folder)."""
+    if not isinstance(path, str) or not isinstance(folder, str) or not path or not folder:
+        return False
+    if re.search(r"[\x00-\x1f\x7f]", path) or _scheme(path) or is_network_path(path) or _has_parent_step(path):
+        return False
+    if os.path.splitext(path)[1].lower().lstrip(".") not in EMERGENCY_EXTENSIONS:
+        return False
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return False
+    except OSError:
+        return False
+    return inside(path, folder) and _norm(os.path.dirname(path)) == _norm(folder)

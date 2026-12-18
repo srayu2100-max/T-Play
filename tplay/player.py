@@ -33,6 +33,7 @@ class Player:
         self._duck = 1.0            # lowered during an announcement
         self._device = None
         self._buffers = {}          # a recorded piece played from memory, per deck
+        self._held = False          # an emergency message is on: nothing may start (set_emergency_hold)
         if not self.available:
             return
         self._decks = [self._new_deck(), self._new_deck()]
@@ -99,7 +100,7 @@ class Player:
     def play(self, source, fade_ms=0, gain=1.0, data=None):
         """Play source. With fade_ms, the song playing now fades out while this one fades in.
         data: the sound itself (bytes) instead of a file or link; source is then only a name such as "x.mp3"."""
-        if not self.available:
+        if not self.available or self._held:
             return False
         if fade_ms > 0 and self.is_playing():
             self._finish_old()
@@ -166,7 +167,7 @@ class Player:
 
     def announce(self, source, duck_percent=20):
         """Play an announcement over the music: the music goes down to duck_percent, then back up."""
-        if not self.available:
+        if not self.available or self._held:
             return False
         self._announcing = True
         self._duck_target = max(0.0, min(1.0, duck_percent / 100))
@@ -198,8 +199,35 @@ class Player:
             self._announce_timer.stop()
 
     def resume(self):
-        if self.available:
+        if self.available and not self._held:
             self._player.play()
+            return True
+        return False
+
+    # ---- emergency hold -----------------------------------------------------
+
+    def set_emergency_hold(self, on):
+        """An emergency message is on (or over). On: both decks and the announcer stop and are emptied, the fade and
+        announcement timers stop, the music is no longer ducked, and play(), resume() and announce() do nothing and
+        return False until the hold is taken off. Off: nothing starts by itself; the window decides what plays next.
+        The one place that keeps music from starting during an emergency, whatever asks for it."""
+        self._held = bool(on)
+        if not self._held or not self.available:
+            return
+        self._fade_timer.stop()
+        self._announce_timer.stop()
+        self._old = None
+        for player, _output in self._decks + [self._announcer]:
+            player.stop()
+            player.setSource(QtCore.QUrl())
+        self._buffers.clear()
+        self._announcing = False
+        self._duck = 1.0
+        self._level, self._step = 1.0, 0.0
+        self._apply()
+
+    def emergency_held(self):
+        return self._held
 
     def pause(self):
         if self.available:
@@ -278,3 +306,165 @@ class Player:
     def set_rate(self, rate):
         if self.available:
             self._player.setPlaybackRate(float(rate))
+
+
+class _EmergencyDeck:
+    """One sound output of the computer playing the emergency sound (a media player on one device)."""
+
+    def __init__(self, device, name):
+        self.name = name
+        self.error = ""
+        self.path = ""
+        self.loop = False
+        self.gap_ms = 3000
+        self.player = QtMultimedia.QMediaPlayer()
+        self.output = QtMultimedia.QAudioOutput()
+        if device is not None:
+            self.output.setDevice(device)
+        self.player.setAudioOutput(self.output)
+        self.player.errorOccurred.connect(self._failed)
+        self.player.mediaStatusChanged.connect(self._status)
+        self.timer = QtCore.QTimer()
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._again)
+
+    def _failed(self, _error, text=""):
+        self.error = text or self.player.errorString() or "could not play"
+
+    def _status(self, status):
+        if status == QtMultimedia.QMediaPlayer.MediaStatus.EndOfMedia and self.loop and self.path:
+            self.timer.start(max(0, self.gap_ms))
+
+    def _again(self):
+        if self.loop and self.path:
+            self.player.setPosition(0)
+            self.player.play()
+
+    def start(self, path, volume, loop, gap_ms):
+        """No setLoops (it differs between Qt versions): the sound is played again after gap_ms."""
+        self.path, self.loop, self.gap_ms, self.error = path, loop, gap_ms, ""
+        self.output.setVolume(max(0.0, min(1.0, volume / 100)))
+        self.player.setSource(QtCore.QUrl.fromLocalFile(path))
+        self.player.play()
+
+    def stop(self):
+        self.loop = False
+        self.timer.stop()
+        self.player.stop()
+        self.player.setSource(QtCore.QUrl())
+
+
+def _qt_outputs():
+    """[(id, name, device)] of every sound output Qt lists."""
+    if QtMultimedia is None:
+        return []
+    return [(bytes(d.id()).hex(), d.description(), d) for d in QtMultimedia.QMediaDevices.audioOutputs()]
+
+
+class EmergencyPlayer:
+    """Plays the emergency sound on every sound output of the computer at once (USB, HDMI, built-in, Bluetooth and
+    whatever network outputs the system lists), at the emergency volume: no volume limit, band, room-noise or ducking
+    applies. Only files that sources.emergency_file_ok() accepts (inside the emergency folder) are played.
+
+    outputs: "all", "zone" (ids = this zone's own output; empty = the default one) or a list of output ids.
+    lister / deck_factory: replaced in tests."""
+
+    def __init__(self, outputs="all", ids=(), folder="", lister=None, deck_factory=None):
+        self.outputs = outputs
+        self.ids = tuple(ids or ())
+        self.folder = folder
+        self.lister = lister or _qt_outputs
+        self.deck_factory = deck_factory or (_EmergencyDeck if QtMultimedia is not None else None)
+        self.decks = {}              # output id -> deck
+        self.failures = {}           # output name -> why it could not start
+        self.request = None          # (path, volume, loop, gap_ms) while something plays
+        self.watcher = None
+        if lister is None and QtMultimedia is not None:
+            try:
+                self.watcher = QtMultimedia.QMediaDevices()
+                self.watcher.audioOutputsChanged.connect(self.outputs_changed)
+            except Exception:
+                self.watcher = None
+
+    def targets(self):
+        """[(id, name, device)] this player should use now: distinct ids, no "Dummy Output"; the default output when
+        nothing is listed (headless, tests)."""
+        found, seen = [], set()
+        try:
+            listed = list(self.lister())
+        except Exception:
+            listed = []
+        for device_id, name, device in listed:
+            if device_id in seen or "dummy output" in str(name).lower():
+                continue
+            seen.add(device_id)
+            found.append((device_id, name, device))
+        if isinstance(self.outputs, list):
+            wanted = set(self.outputs)
+        elif self.outputs == "zone":
+            wanted = set(self.ids)
+        else:
+            wanted = None
+        chosen = [t for t in found if wanted is None or t[0] in wanted]
+        return chosen or [("default", "default output", None)]
+
+    def _start_on(self, target):
+        device_id, name, device = target
+        path, volume, loop, gap_ms = self.request
+        try:
+            deck = self.decks.get(device_id)
+            if deck is None:
+                if self.deck_factory is None:
+                    raise RuntimeError("the audio engine is not available")
+                deck = self.decks[device_id] = self.deck_factory(device, name)
+            self.failures.pop(name, None)
+            deck.start(path, volume, loop, gap_ms)
+        except Exception as error:
+            self.failures[name] = str(error) or type(error).__name__
+
+    def _begin(self, path, volume_percent, loop, gap_ms):
+        from .sources import emergency_file_ok
+        self.stop()
+        if not self.folder or not emergency_file_ok(path, self.folder):
+            self.failures = {"emergency sound": "not a file in the emergency folder"}
+            return False
+        self.failures = {}
+        self.request = (path, int(volume_percent), loop, gap_ms)
+        for target in self.targets():
+            self._start_on(target)
+        return True
+
+    def play_loop(self, path, volume_percent, gap_ms=3000):
+        """Play the sound again and again (gap_ms of quiet between) until stop()."""
+        return self._begin(path, volume_percent, True, gap_ms)
+
+    def play_once(self, path, volume_percent):
+        return self._begin(path, volume_percent, False, 0)
+
+    def stop(self):
+        self.request = None
+        for deck in self.decks.values():
+            try:
+                deck.stop()
+            except Exception:
+                pass
+
+    def outputs_changed(self):
+        """An output was plugged in during an emergency: it joins in."""
+        if self.request is None:
+            return
+        for target in self.targets():
+            if target[0] not in self.decks:
+                self._start_on(target)
+
+    def report(self):
+        """{"ok": outputs playing without an error, "failed": ["<name>: <error>", ...]}."""
+        failed = ["%s: %s" % (name, why) for name, why in self.failures.items()]
+        ok = 0
+        for device_id, deck in self.decks.items():
+            error = getattr(deck, "error", "")
+            if error and not any(f.startswith(deck.name + ":") for f in failed):
+                failed.append("%s: %s" % (deck.name, error))
+            elif not error and deck.name not in self.failures:
+                ok += 1
+        return {"ok": ok if self.request is not None else 0, "failed": failed}

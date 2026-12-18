@@ -22,7 +22,16 @@ class FakePlayer:
         self.played = []
         self.state = "playing"
 
+    held = False
+
+    def set_emergency_hold(self, on):
+        self.held = bool(on)
+        if on:
+            self.state = "stopped"
+
     def play(self, source, fade_ms=0, gain=1.0, data=None):
+        if self.held:
+            return False
         self.played.append(source)
         self.data = data
         self.fades = getattr(self, "fades", []) + [fade_ms]
@@ -34,6 +43,8 @@ class FakePlayer:
     def fading(self): return False
 
     def announce(self, source, duck_percent=20):
+        if self.held:
+            return False
         self.announced = getattr(self, "announced", []) + [(source, duck_percent)]
         return True
 
@@ -43,7 +54,10 @@ class FakePlayer:
     def ended(self): return self.state == "ended"
     def failed(self): return self.state == "failed"
     def pause(self): self.state = "paused"
-    def resume(self): self.state = "playing"
+    def resume(self):
+        if self.held:
+            return False
+        self.state = "playing"
     def stop(self): self.state = "stopped"
     def position(self): return 0.25
     def set_position(self, fraction): pass
