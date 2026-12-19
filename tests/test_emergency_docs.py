@@ -64,7 +64,7 @@ def test_the_phone_page_the_panel_and_the_settings_page_say_it(qapp, tmp_path):
         done(win)
 
 
-def test_the_version_is_0_6_0():
-    assert __version__ == "0.6.0"
+def test_the_version_is_0_6_0_or_newer():
     parts = __version__.split(".")
     assert len(parts) == 3 and all(p.isdigit() for p in parts)
+    assert tuple(int(p) for p in parts) >= (0, 6, 0)

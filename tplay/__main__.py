@@ -157,6 +157,10 @@ def main(argv=None):
                         help="print a radio stream's station name and song, then exit (1 if none)")
     parser.add_argument("--zone", default="", metavar="NAME",
                         help="run the window for one zone, with its own queue, schedule, volume and sound output")
+    parser.add_argument("--end-emergency", action="store_true",
+                        help="last resort: end an emergency message that nobody can end, then exit (refuses while T-Play runs)")
+    parser.add_argument("--stop-first", action="store_true",
+                        help="with --end-emergency: end the message in each running T-Play and close it first")
     parser.add_argument("--after-pid", type=int, default=0, metavar="PID", help=argparse.SUPPRESS)   # a restart: wait for the old copy
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")

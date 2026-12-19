@@ -45,6 +45,10 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track",
             "resume_schedule", "restart")
+EMERGENCY_SETUP_KEYS = ("emergency_texts", "emergency_audio", "emergency_volume", "emergency_outputs", "emergency_hold_ms")
+WAIT_TIMEOUT_S = 40              # client timeout of a /wait call; Talio holds it for 25 s
+WAIT_BACKOFF_S = (2, 5, 15)      # after the 1st, 2nd, 3rd and later failed /wait
+WAIT_OFF_S = 600                 # Talio said {"wait": false}: the loop rests this long
 MAX_REPORTED_BYTES = 400_000     # the settings report leaves out the playlists if they are bigger than this
 RANGES = {"volume": (0, 100), "max_volume": (0, 100), "crossfade_s": (0, 12), "announce_duck": (0, 100),
           "cache_limit_gb": (1, 500), "download_ahead": (0, 20), "noise_range": (0, 40),
