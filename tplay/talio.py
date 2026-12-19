@@ -44,7 +44,7 @@ CONFIG_KEYS = ("playlists", "schedule", "schedule_on", "use_hours", "hours", "cl
                "stream_delay_on", "stream_delay_minutes", "stream_quality", "stream_low_links", "stream_buffer_s", "keep_awake", "volume_bands")
 COMMANDS = ("play", "pause", "next", "previous", "volume", "mute", "play_playlist", "play_stream", "set_plan",
             "check_update", "backup_now", "announce", "shuffle", "repeat", "play_track",
-            "resume_schedule")
+            "resume_schedule", "restart")
 EMERGENCY_SETUP_KEYS = ("emergency_texts", "emergency_audio", "emergency_volume", "emergency_outputs", "emergency_hold_ms")
 WAIT_TIMEOUT_S = 40              # client timeout of a /wait call; Talio holds it for 25 s
 WAIT_BACKOFF_S = (2, 5, 15)      # after the 1st, 2nd, 3rd and later failed /wait
@@ -631,8 +631,13 @@ class Connection(QtCore.QObject):
         try:
             if action not in COMMANDS:
                 raise ValueError("Unknown command: %s" % action)
-            self.window.run_talio_command(action, value)
+            if action == "restart":
+                self.window.talio_restart(command)          # checks the command, starts the new copy; the old one closes after this result is queued
+            else:
+                self.window.run_talio_command(action, value)
             self.results.append({"id": ident, "ok": True, "error": ""})
+            if action == "restart":
+                self.window.finish_restart()                # closes this copy: the "ok" goes to Talio with the closing message
         except Exception as error:
             self.results.append({"id": ident, "ok": False, "error": str(error)})
 

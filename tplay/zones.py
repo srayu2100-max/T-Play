@@ -119,6 +119,53 @@ def launch(zone="", extra=(), popen=subprocess.Popen):
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def pid_alive(pid):
+    """Is a process with this id still running? (Used by a restarted T-Play to wait for the old copy to exit.)"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)        # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102   # WAIT_TIMEOUT: still running
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait_for_exit(pid, timeout=30.0, alive=pid_alive, sleep=time.sleep, clock=time.monotonic):
+    """Wait until process `pid` has ended (T-Play started with --after-pid). True if it ended, False after `timeout`."""
+    end = clock() + timeout
+    while alive(pid):
+        if clock() >= end:
+            return False
+        sleep(0.2)
+    return True
+
+
+def relaunch(pid, zone="", extra=(), popen=subprocess.Popen):
+    """Start this zone's T-Play again as a new process that waits for process `pid` (this one) to exit first, so the
+    one-copy-per-zone lock is free when it starts. Frozen build: the program itself; run from source: python -m tplay."""
+    command = launch_command(zone, ["--after-pid", str(int(pid))] + list(extra))
+    env = dict(os.environ)
+    env.pop("_MEIPASS2", None)                       # a one-file build must unpack itself again, not reuse this copy's folder
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    kwargs = {"close_fds": True, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: outlives this copy
+    else:
+        kwargs["start_new_session"] = True
+    return popen(command, **kwargs)
+
+
 def send(folder, message, timeout_ms=800):
     """Send "show", "quit" or "ping" to the T-Play running on a settings folder. True if one was running.
     Waits until that copy has read the message (it then hangs up), so nothing is lost on any system."""

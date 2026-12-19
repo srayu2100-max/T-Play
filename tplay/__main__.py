@@ -161,9 +161,14 @@ def main(argv=None):
                         help="last resort: end an emergency message that nobody can end, then exit (refuses while T-Play runs)")
     parser.add_argument("--stop-first", action="store_true",
                         help="with --end-emergency: end the message in each running T-Play and close it first")
+    parser.add_argument("--after-pid", type=int, default=0, metavar="PID", help=argparse.SUPPRESS)   # a restart: wait for the old copy
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
     args = parser.parse_args(argv)
+
+    if args.after_pid:
+        from . import zones as _zones
+        _zones.wait_for_exit(args.after_pid)     # Talio's "restart": the old copy releases its one-copy lock as it exits
 
     if args.check_update or args.update_now:
         return update_command(args.update_now)
@@ -240,6 +245,7 @@ def main(argv=None):
         elif message == "reload":
             window.reload_schedule()
     zones.serve(server, on_message)
+    window.instance_server = server
     QtCore.QTimer.singleShot(800, window.first_setup)     # business setup, the first time only
 
     if sys.platform == "darwin":
