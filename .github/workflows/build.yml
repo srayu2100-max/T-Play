@@ -11,9 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         set:
-          - "alone: tests/test_netcontrol.py tests/test_netsecurity.py"
-          - "after-emergency: tests/test_emergency.py tests/test_emergency_inputs.py tests/test_emergency_net.py tests/test_emergency_review.py tests/test_emergency_talio.py tests/test_emergency_ui.py tests/test_netcontrol.py"
-          - "after-awake-core: tests/test_awake.py tests/test_core.py tests/test_netcontrol.py"
+          - "emergency: tests/test_emergency.py tests/test_netcontrol.py"
+          - "inputs: tests/test_emergency_inputs.py tests/test_netcontrol.py"
+          - "net: tests/test_emergency_net.py tests/test_netcontrol.py"
+          - "review: tests/test_emergency_review.py tests/test_netcontrol.py"
+          - "talio: tests/test_emergency_talio.py tests/test_netcontrol.py"
+          - "ui: tests/test_emergency_ui.py tests/test_netcontrol.py"
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
