@@ -212,6 +212,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.announce_timer.timeout.connect(self.announce)
 
         self.zone = settings["zone_name"]
+        # Talio licence (owner, 23 Dec 2026: "make all the apps communicate with the licence control"): the main window
+        # checks this computer's T-Play licence file and, when online, tells the Talio Licensing Portal once a day that
+        # T-Play is installed here (zones on this computer share its install number). Nothing is locked. About T-Play
+        # shows the licence and loads a licence file (talio_licence.py, a copy of Talio-Enterprise-Suite apps-licence).
+        self.licence = None
+        if not self.zone and not os.environ.get("TPLAY_NO_TALIO"):
+            from . import talio_licence
+            self.licence = talio_licence.start("tplay", version=__version__, site=lambda: self.settings["outlet_name"])
         # The emergency announcement (not a certified fire alarm): it can stop the music from anywhere below.
         from .emergency_ui import EmergencyController
         self.emergency = EmergencyController(self, screens=emergency_screens, player_factory=emergency_player_factory)
@@ -3026,9 +3034,36 @@ class AboutDialog(QtWidgets.QDialog):
         contact.setTextFormat(Qt.RichText)
         contact.setOpenExternalLinks(True)
         contact.setAccessibleName("Contact %s" % CONTACT)
-        licence = label(LICENCE, "soft", word_wrap=True)
+        # The T-Play licence on this computer (Talio Licensing Portal), and a way to load the licence file.
+        from . import talio_licence
+        runner = getattr(parent, "licence", None)
+        state = runner.status() if runner else talio_licence.current("tplay")
+        licence = label(state.get("message") or LICENCE, "soft", word_wrap=True)
+        licence.setObjectName("licenceState")
         licence.setAlignment(Qt.AlignHCenter)
         licence.setStyleSheet("font-size: 13px;")
+        load = text_button("Load licence file…")
+        load.setObjectName("loadLicence")
+        load.setAccessibleName("Load the T-Play licence file")
+
+        def load_file():
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose the T-Play licence file", "", "Talio licence (*.lic *.json *.txt)")
+            if not path:
+                return
+            try:
+                with open(path, encoding="utf-8") as h:
+                    text = h.read(8000)
+            except OSError:
+                text = ""
+            done = talio_licence.save_licence("tplay", text)
+            if done.get("saved"):
+                if runner:
+                    runner.recheck()
+                licence.setText(done["message"])
+                QtWidgets.QMessageBox.information(self, "T-Play licence", "Licence loaded.\n\n" + done["message"])
+            else:
+                QtWidgets.QMessageBox.warning(self, "T-Play licence", "That file was not loaded.\n\n" + done["message"])
+        load.clicked.connect(load_file)
         disclaimer_title = label("DISCLAIMER", "section")
         disclaimer_text = label(DISCLAIMER, "muted", word_wrap=True)
         disclaimer_text.setStyleSheet("font-size: 12px; line-height: 140%;")
@@ -3039,12 +3074,13 @@ class AboutDialog(QtWidgets.QDialog):
         check.clicked.connect(lambda: (self.accept(), parent.check_for_updates(manual=True)))
         check.setVisible(hasattr(parent, "check_for_updates"))
         buttons = hbox(check, close, spacing=10)
-        items = vbox(None, logo, name, version, suite, made_by, author, copyright_line, contact, licence, disclaimer,
+        items = vbox(None, logo, name, version, suite, made_by, author, copyright_line, contact, licence, load, disclaimer,
                      buttons, None,
                      spacing=12, margins=(24, 24, 24, 24))
         for widget in (logo, name, version, suite, made_by, author, copyright_line, contact):
             items.setAlignment(widget, Qt.AlignHCenter)
         items.setAlignment(buttons, Qt.AlignHCenter)
+        items.setAlignment(load, Qt.AlignHCenter)
         items.insertSpacing(6, -8)
         body = QtWidgets.QWidget()
         body.setObjectName("transparent")
