@@ -254,6 +254,7 @@ jobs:
           $dir = "$env:LOCALAPPDATA\Programs\T-Play"
           if (-not (Test-Path "$dir\T-Play.exe")) { throw "The old setup did not install T-Play.exe" }
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }   # the runner's profile may not have the Run key yet
           Set-ItemProperty $run 'T-Play' "`"$dir\T-Play.exe`" --autoplay"
           Set-ItemProperty $run 'T-Play (Lobby)' "`"$dir\T-Play.exe`" --zone Lobby --autoplay"
           Set-ItemProperty $run 'T-Play (Portable)' '"D:\Music\T-Play\T-Play.exe" --autoplay'    # another copy: must stay as it is
