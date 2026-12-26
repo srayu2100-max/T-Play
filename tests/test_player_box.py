@@ -32,12 +32,12 @@ def web(tmp_path):
 
 def fetch(tmp_path, web, data, digest):
     root, base = web
-    (root / "T-Play-Linux-x86_64.AppImage").write_bytes(data)
-    asset = {"name": "T-Play-Linux-x86_64.AppImage", "browser_download_url": base + "/T-Play-Linux-x86_64.AppImage"}
+    (root / "Pulse-Linux-x86_64.AppImage").write_bytes(data)
+    asset = {"name": "Pulse-Linux-x86_64.AppImage", "browser_download_url": base + "/Pulse-Linux-x86_64.AppImage"}
     if digest is not None:
         asset["digest"] = digest
     (root / "latest.json").write_text(json.dumps({"assets": [asset]}))
-    dest = tmp_path / "out" / "T-Play.AppImage"
+    dest = tmp_path / "out" / "Pulse.AppImage"
     dest.parent.mkdir()
     env = dict(os.environ, TPLAY_BOX_SOURCE_ONLY="1", TPLAY_RELEASE_API=base + "/latest.json", NO_PROXY="127.0.0.1",
                no_proxy="127.0.0.1")
