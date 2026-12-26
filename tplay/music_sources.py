@@ -8,10 +8,10 @@ from .widgets import app_font, label, style_sheet, text_button
 # (name, what it is, link). Prices and terms change: each business checks them itself.
 SOURCES = [
     ("Jamendo Licensing (in-store)", "Background music for shops and venues from independent artists, sold per "
-     "venue per year. Its own player app; check whether downloads may be played in T-Play.",
+     "venue per year. Its own player app; check whether downloads may be played in Pulse.",
      "https://licensing.jamendo.com/en/in-store/pricing"),
     ("Epidemic Sound for business", "Royalty-free music for venues, sold through local partners (including in "
-     "Bangkok). Ask the partner whether its music may be played in T-Play.",
+     "Bangkok). Ask the partner whether its music may be played in Pulse.",
      "https://www.epidemicsound.com/in-store-music/"),
     ("Your own recordings and local artists", "Music you made, or bought with written permission from the artist "
      "or label to play in your venue. Keep the permission letter.", ""),
@@ -22,7 +22,7 @@ SOURCES = [
 ]
 
 NOTE = ("Spotify, YouTube and Apple Music are for personal use only and may not be played in a business. "
-        "T-Play's play log (Settings → Playback) records what played, for licence reports. This list is "
+        "Pulse's play log (Settings → Playback) records what played, for licence reports. This list is "
         "information, not legal advice.")
 
 
@@ -37,7 +37,7 @@ class MusicSourcesDialog(QtWidgets.QDialog):
         layout.setContentsMargins(24, 24, 24, 20)
         layout.setSpacing(12)
         layout.addWidget(label("Legal music for your business", "heading"))
-        intro = label("T-Play plays music you choose. Playing music in public needs permission: these are places "
+        intro = label("Pulse plays music you choose. Playing music in public needs permission: these are places "
                       "to get it.", "soft", word_wrap=True)
         layout.addWidget(intro)
         import html

@@ -1,7 +1,7 @@
 """Secure (https) connections that work in the packaged app on every system.
 
 A packaged Python app on macOS cannot always find the system's certificate list,
-so https lookups would fail. T-Play also carries its own list (certifi) and uses both.
+so https lookups would fail. Pulse also carries its own list (certifi) and uses both.
 """
 
 import ssl
@@ -12,7 +12,7 @@ _context = None
 def ssl_context():
     global _context
     if _context is None:
-        # The system's list (which also holds any company network certificates), plus T-Play's own.
+        # The system's list (which also holds any company network certificates), plus Pulse's own.
         _context = ssl.create_default_context()
         try:
             import certifi
@@ -35,7 +35,7 @@ def redirect_target(url, location):
 
 # ---- Shoutcast "ICY 200 OK" ---------------------------------------------------------------------------------------
 # Shoutcast v1 (and v2 in legacy mode) starts its answer with "ICY 200 OK" instead of "HTTP/1.x 200". Python's
-# http.client rejects that line (BadStatusLine); FFmpeg accepts it. T-Play's own readers use these classes.
+# http.client rejects that line (BadStatusLine); FFmpeg accepts it. Pulse's own readers use these classes.
 
 import http.client  # noqa: E402
 

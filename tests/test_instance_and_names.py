@@ -59,7 +59,7 @@ def test_a_socket_made_first_by_another_user_does_not_stop_t_play(qapp, tmp_path
         assert zones.foreign_socket(name)
         assert zones.send(folder, "show") is False               # nothing is sent to a stranger's socket
         server = single_instance(folder)
-        assert server is not None                                # T-Play starts instead of "showing" the squatter
+        assert server is not None                                # Pulse starts instead of "showing" the squatter
         assert server.isListening() and os.stat(name).st_uid == os.geteuid()
         assert stat.S_IMODE(os.stat(name).st_mode) & 0o077 == 0  # and its socket is this user's only
         with pytest.raises(socket.timeout):
@@ -91,7 +91,7 @@ def test_an_alert_for_a_zone_with_a_line_break_in_its_name_is_still_sent(qapp, t
         page.on_answer(address, {"zone": "Bar\r\nX", "outlet": "Bar X", "state": "paused",
                                  "schedule": "By schedule · until 23:00"}, "")
         assert wait_until(lambda: len(sent) == 1)
-        assert sent == ["T-Play: Bar X needs attention"]                # the audit's example, exactly
+        assert sent == ["Pulse: Bar X needs attention"]                # the audit's example, exactly
         page.names["10.0.0.7:47810"] = mailer.one_line("Bar\r\nX")
         assert page.names["10.0.0.7:47810"] == "Bar X"
     finally:
@@ -101,7 +101,7 @@ def test_an_alert_for_a_zone_with_a_line_break_in_its_name_is_still_sent(qapp, t
 
 
 def test_a_subject_with_line_breaks_is_made_one_line_even_if_a_name_got_through(monkeypatch):
-    assert mailer.one_line("T-Play: Bar\r\nX needs attention") == "T-Play: Bar X needs attention"
+    assert mailer.one_line("Pulse: Bar\r\nX needs attention") == "Pulse: Bar X needs attention"
     assert mailer.one_line(None) == "" and mailer.one_line("a b\x00c") == "a b c"
     seen = []
 
@@ -127,8 +127,8 @@ def test_a_subject_with_line_breaks_is_made_one_line_even_if_a_name_got_through(
     monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", FakeSMTP)
     mailer.send({"email_to": "a@example.com", "smtp_host": "h", "smtp_port": 587, "smtp_user": "u", "smtp_password": "p",
                  "smtp_security": "starttls", "smtp_from": "n@example.com", "email_provider": "other"},
-                "T-Play: Bar\r\nX needs attention", "body")
-    assert seen == ["T-Play: Bar X needs attention"]
+                "Pulse: Bar\r\nX needs attention", "body")
+    assert seen == ["Pulse: Bar X needs attention"]
 
 
 def test_an_update_that_needs_an_administrator_is_not_downloaded_again(qapp, tmp_path, monkeypatch):
@@ -141,10 +141,10 @@ def test_an_update_that_needs_an_administrator_is_not_downloaded_again(qapp, tmp
         monkeypatch.setattr(updater, "installs_silently", lambda kind: True)
 
         def needs_admin(*a, **k):
-            raise updater.NeedsAdministrator("This copy of T-Play is installed for every user: an administrator must update it.")
+            raise updater.NeedsAdministrator("This copy of Pulse is installed for every user: an administrator must update it.")
         monkeypatch.setattr(updater, "windows_install_scope", needs_admin)
         monkeypatch.setattr(updater, "download", lambda *a, **k: downloads.append(1))
-        update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Windows-Setup.exe", 10, "sha256:" + "0" * 64, "page")
+        update = updater.Update("9.9.9", "https://github.com/x", "Pulse-Windows-Setup.exe", 10, "sha256:" + "0" * 64, "page")
         win.on_update_found(update, "", False)                         # the automatic check
         assert downloads == [] and win.settings["update_blocked_version"] == "9.9.9"
         assert "administrator" in win.update_text.text()

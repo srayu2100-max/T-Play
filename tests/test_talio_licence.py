@@ -1,7 +1,7 @@
-"""The Talio licence in T-Play (owner, 23 Dec 2026: "make all the apps communicate with the licence control").
+"""The Talio licence in Pulse (owner, 23 Dec 2026: "make all the apps communicate with the licence control").
 
-T-Play reads tplay.lic from the Talio licence folder, checks the owner's signature with Talio's public keys (plain
-Python, no internet), shows it in About T-Play, where a licence file can be loaded, and reports this install to the
+Pulse reads tplay.lic from the Talio licence folder, checks the owner's signature with Talio's public keys (plain
+Python, no internet), shows it in About Pulse, where a licence file can be loaded, and reports this install to the
 Talio Licensing Portal. Files are signed here with a test key that the module is told to trust for the test.
 """
 
@@ -63,7 +63,7 @@ def test_reads_a_good_file_and_refuses_the_rest(key):
     assert lic.read_licence(json.dumps(f), "tplay")["state"] == "invalid"           # changed by hand
     assert lic.read_licence(_sign(key, app_licence(expires="2020-01-01")), "tplay")["state"] == "ended"
     suite = {"v": 1, "id": "TAL-2026-000001", "customer": "Lotus Hotel", "apps": ["hrm", "tplay"], "issued": "2026-01-01", "expires": None}
-    assert lic.read_licence(_sign(key, suite), "tplay")["state"] == "licensed"     # a suite licence that includes T-Play
+    assert lic.read_licence(_sign(key, suite), "tplay")["state"] == "licensed"     # a suite licence that includes Pulse
 
 
 def test_real_key_rejects_the_sample():

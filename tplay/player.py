@@ -1,6 +1,6 @@
-"""T-Play's own playback, built into the app. Nothing else needs installing.
+"""Pulse's own playback, built into the app. Nothing else needs installing.
 
-Decoding uses the media engine that ships inside the Qt toolkit T-Play is
+Decoding uses the media engine that ships inside the Qt toolkit Pulse is
 built with, so MP3, AAC/M4A, FLAC, WAV, OGG, Opus, WMA, MP4, MKV and web
 streams play out of the box.
 """

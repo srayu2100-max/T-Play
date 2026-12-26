@@ -1,6 +1,6 @@
 """Zone control over the network.
 
-Player side: when "zone control" is on, each T-Play window runs a small web service (ports 47810-47909)
+Player side: when "zone control" is on, each Pulse window runs a small web service (ports 47810-47909)
 that answers status questions and play / pause / volume / change-music commands, but only when the request
 carries the business's network key. It also announces itself on the local network every few seconds
 (UDP broadcast to port 47800), so controllers find it without typing addresses.
@@ -108,7 +108,7 @@ class Bridge(QtCore.QObject):
         box, done = [], threading.Event()
         self.call.emit((func, box, done))
         if not done.wait(timeout):
-            raise TimeoutError("T-Play did not answer in time")
+            raise TimeoutError("Pulse did not answer in time")
         ok, value = box[0]
         if not ok:
             raise value
@@ -162,7 +162,7 @@ def local_address():
 
 
 class ControlServer:
-    """The small web service of one T-Play window. status() and command() run on the window's thread."""
+    """The small web service of one Pulse window. status() and command() run on the window's thread."""
 
     def __init__(self, key, status, command, ports=range(FIRST_PORT, LAST_PORT + 1), pins=None, host="0.0.0.0",
                  remote_command=None, alert=None, zone_id="", staff_extra=None, trigger=None):
@@ -598,11 +598,11 @@ def request(address, key, path="/status", body=None, timeout=3.0):
                 if path != "/status":
                     request(address, key, "/status", None, timeout)
                 continue
-            raise PermissionError("This zone uses a different network key (or an older T-Play: update every "
+            raise PermissionError("This zone uses a different network key (or an older Pulse: update every "
                                   "computer).")
     if not proof or not hmac.compare_digest(proof.encode(), proof_of(key, nonce, raw).encode()):
         raise PermissionError("This computer did not prove that it knows the network key, so it is not a zone "
-                              "of this business (or it runs an older T-Play: update every computer).")
+                              "of this business (or it runs an older Pulse: update every computer).")
     answer = json.loads(raw.decode("utf-8"))
     if isinstance(answer, dict):
         if path == "/status" and isinstance(answer.get("zone_id"), str):

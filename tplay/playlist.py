@@ -16,7 +16,7 @@ MEDIA_EXT = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".mpg", ".mpeg", ".wmv", ".m4v", ".ts",
 }
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
-USER_AGENT = "T-Play/0.1"
+USER_AGENT = "Pulse/0.1"
 
 
 @dataclass
@@ -33,7 +33,7 @@ class Track:
 
 
 STREAM_SCHEMES = ("http", "https", "rtsp", "rtsps", "mms", "mmsh", "rtmp", "udp", "rtp", "srt")
-UDP_TIMEOUT_US = 10 * 1000 * 1000   # a UDP source silent this long counts as dropped (then T-Play reconnects)
+UDP_TIMEOUT_US = 10 * 1000 * 1000   # a UDP source silent this long counts as dropped (then Pulse reconnects)
 
 
 def is_url(source):
@@ -52,7 +52,7 @@ def network_link(protocol, multicast, port, address=""):
 
 
 def engine_url(source, platform=None):
-    """Rewrite VLC-style UDP / RTP links into the form T-Play's engine opens; other links are unchanged."""
+    """Rewrite VLC-style UDP / RTP links into the form Pulse's engine opens; other links are unchanged."""
     import sys
     platform = platform or sys.platform
     parts = urlparse(source)
@@ -159,7 +159,7 @@ def parse_pls(text, base):
 
 def parse_xspf(text, base):
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        raise ValueError("This playlist uses XML features T-Play does not accept.")
+        raise ValueError("This playlist uses XML features Pulse does not accept.")
     root = ET.fromstring(text)
     tracks = []
     for node in root.iter():

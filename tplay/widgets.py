@@ -1,4 +1,4 @@
-"""Drawing pieces shared by T-Play's windows: colours, icons, seek bar, artwork tile."""
+"""Drawing pieces shared by Pulse's windows: colours, icons, seek bar, artwork tile."""
 
 import os
 import tempfile
@@ -18,7 +18,7 @@ MUTED = "#a1a1a6"
 ROW_ON = "#34343a"
 TILE = "#2f2f33"
 
-# Stroke icons, 24 x 24, from the T-Play design.
+# Stroke icons, 24 x 24, from the Pulse design.
 STROKE = {
     "music": '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
     "album": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',
@@ -180,7 +180,7 @@ _FONTS_LOADED = False
 
 
 def load_fonts():
-    """Load the bundled Inter typeface (SIL Open Font License), so T-Play looks the same on every system."""
+    """Load the bundled Inter typeface (SIL Open Font License), so Pulse looks the same on every system."""
     global _FONTS_LOADED
     if not _FONTS_LOADED:
         _FONTS_LOADED = True

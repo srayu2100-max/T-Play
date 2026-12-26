@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=T-Play
+Name=Pulse
 Comment=Music player that keeps playing all day, online or offline
-Exec=T-Play
+Exec=Pulse
 Icon=t-play
 Terminal=false
 Categories=AudioVideo;Audio;Player;

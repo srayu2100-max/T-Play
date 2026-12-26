@@ -214,7 +214,7 @@ def test_the_delay_server_streams_the_recording_from_minutes_ago(tmp_path, monke
         starts = [int(x) for x in body.decode().split("|") if x]
         assert starts[0] == now - 180 and now - 120 in starts                 # 3 minutes behind, then on in order
         with pytest.raises(Exception):
-            urllib.request.urlopen(local.replace(server.token, "wrong"), timeout=5)   # only T-Play's own key
+            urllib.request.urlopen(local.replace(server.token, "wrong"), timeout=5)   # only Pulse's own key
     finally:
         server.close()
 

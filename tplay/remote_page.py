@@ -6,7 +6,7 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1c1c1e">
-<title>T-Play remote</title>
+<title>Pulse remote</title>
 <style>
   :root { --bg: #1c1c1e; --panel: #232326; --line: #3a3a3d; --text: #f5f5f7; --soft: #c7c7cc; --muted: #8e8e93;
           --accent: #ff8a1f; }
@@ -51,8 +51,8 @@ PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <div class="muted">T-PLAY REMOTE</div>
-  <h1 id="zone">T-Play</h1>
+  <div class="muted">PULSE REMOTE</div>
+  <h1 id="zone">Pulse</h1>
   <div class="muted" id="where"></div>
 
   <div class="card" id="login">
@@ -125,7 +125,7 @@ PAGE = r"""<!DOCTYPE html>
   }
   function show(s) {
     status = s; role = s.role || role;
-    $("zone").textContent = s.zone || "T-Play";
+    $("zone").textContent = s.zone || "Pulse";
     $("where").textContent = s.outlet || "";
     var words = {playing: "● Playing", paused: "Paused", stopped: "Stopped", reconnecting: "Reconnecting"};
     $("state").textContent = words[s.state] || s.state;

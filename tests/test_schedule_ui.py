@@ -348,7 +348,7 @@ def test_queue_probe_uses_the_secure_context_and_really_connects(win, monkeypatc
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     up = Track("http://127.0.0.1:%d/a" % httpd.server_address[1], "Up")
     assert win.queue_reachable([up]) is True                      # a real request to a local server
-    assert seen and seen[0] is net.ssl_context()                  # with T-Play's own certificate list
+    assert seen and seen[0] is net.ssl_context()                  # with Pulse's own certificate list
     httpd.shutdown()
     httpd.server_close()
     assert win.queue_reachable([up]) is False                     # nothing listens any more

@@ -1,14 +1,14 @@
-# T-Play ↔ Talio Enterprise Suite: API for the T-Play module
+# Pulse ↔ Talio Enterprise Suite: API for the Pulse module
 
-This is what the Talio web app needs to offer so that T-Play players can be watched and set up from Talio.
-T-Play is the client: it always starts the connection (outgoing HTTPS), so venues open no ports and need no
-VPN. One T-Play **zone** (one T-Play window, e.g. "Lobby") is one device in Talio.
+This is what the Talio web app needs to offer so that Pulse players can be watched and set up from Talio.
+Pulse is the client: it always starts the connection (outgoing HTTPS), so venues open no ports and need no
+VPN. One Pulse **zone** (one Pulse window, e.g. "Lobby") is one device in Talio.
 
 ## 1. Setting up a player
 
-1. In Talio, the T-Play module creates a device for each zone (for example *Riverside Grand → Main hotel → Lobby*)
+1. In Talio, the Pulse module creates a device for each zone (for example *Riverside Grand → Main hotel → Lobby*)
    and shows its **device token** (a long random secret, one per zone).
-2. On the venue computer, in T-Play: **Settings → Talio Enterprise Suite**, turn on
+2. On the venue computer, in Pulse: **Settings → Talio Enterprise Suite**, turn on
    "Manage this zone from the Talio web app", paste the device token, keep the Talio address
    (default `https://fanxtlynaooxywfgtird.supabase.co/functions/v1/talio-tplay`) and press **Connect now**.
 3. From then on the zone syncs every 30 seconds (Talio can change this, see `poll_seconds`).
@@ -17,13 +17,13 @@ Talio should store only a hash of each token, allow revoking it, and identify th
 
 ## 2. The one endpoint: `POST {talio address}/sync`
 
-Headers: `Authorization: Bearer <device token>`, `Content-Type: application/json`, `User-Agent: T-Play/<version>`.
-HTTPS only (T-Play refuses plain http except to 127.0.0.1/localhost for testing). Reply `401` or `403` for an
-unknown or revoked token; T-Play then shows "Talio did not accept the device token" and a **Join again**
+Headers: `Authorization: Bearer <device token>`, `Content-Type: application/json`, `User-Agent: T-Play/<version>` (the product token is kept as it was before the app was renamed Pulse, so nothing that already reads it breaks; the paths, the JSON keys and the product key `tplay` are unchanged too).
+HTTPS only (Pulse refuses plain http except to 127.0.0.1/localhost for testing). Reply `401` or `403` for an
+unknown or revoked token; Pulse then shows "Talio did not accept the device token" and a **Join again**
 button (see "Refused devices and wrong join codes" below). Any other non-200 reply is treated as "not reached"
 and retried at the next sync.
 
-### What T-Play sends
+### What Pulse sends
 
 ```json
 {
@@ -57,9 +57,9 @@ and retried at the next sync.
 
 | Field | Meaning |
 |---|---|
-| `event` | `running` for every normal sync. `shutdown` when the zone is being closed on purpose (T-Play quit, update restart) — **do not** send an offline alert for these. |
+| `event` | `running` for every normal sync. `shutdown` when the zone is being closed on purpose (Pulse quit, update restart) — **do not** send an offline alert for these. |
 | `device` | Who this zone is. `business_type` is one of `hotel`, `business`, `retail`, `restaurant`, `spa`, `fitness`, `other` (or empty). |
-| `status.state` | `playing`, `paused`, `stopped` or `reconnecting` (a stream dropped and T-Play is reconnecting). |
+| `status.state` | `playing`, `paused`, `stopped` or `reconnecting` (a stream dropped and Pulse is reconnecting). |
 | `status.kind` | `stream`, `playlist` or empty when nothing is loaded. |
 | `status.schedule` | One line in words: "By schedule · until 23:00", "Closed", "Changed by hand · schedule resumes at 15:00", "No schedule", … |
 | `alerts` | Warnings this computer's zone controller shows about other zones (offline, reconnecting, silent during its schedule for 3 minutes). Often empty. |
@@ -103,7 +103,7 @@ and retried at the next sync.
 All fields are optional: `{}` means "nothing new".
 
 * Send `config` **only when it changed** (when `config_version` in the request differs from the newest one).
-  T-Play applies it, saves `config_version`, makes a backup of the old settings first, and reports nothing
+  Pulse applies it, saves `config_version`, makes a backup of the old settings first, and reports nothing
   else — the next sync carries the new `config_version`, which is the confirmation.
 * `poll_seconds` (10–3600) changes how often this zone syncs.
 
@@ -123,12 +123,12 @@ Anything else in `config` is ignored (Talio cannot change the network key, sound
 | `level_loudness` | bool | Play loud songs quieter. |
 | `announcements` | list | Announcement: `{"id", "name", "source" (sound file or link), "days" [0–6], "date" ("" or "YYYY-MM-DD"), "times": ["HH:MM", …]}`. Played over the music at those times (not while closed). |
 | `announce_duck` | int 0–100 | Music volume while an announcement plays. |
-| `outlet_name`, `business_type`, `business_name` | string | Shown in T-Play's zone controller. |
+| `outlet_name`, `business_type`, `business_name` | string | Shown in Pulse's zone controller. |
 | `zone_alerts`, `play_log` | bool | Warnings about silent zones; keeping the play log. |
 
 ## 4. Commands
 
-Each command: `{"id": "<your id>", "action": "<name>", "value": <depends>}`. T-Play runs them in order and
+Each command: `{"id": "<your id>", "action": "<name>", "value": <depends>}`. Pulse runs them in order and
 returns `{"id", "ok", "error"}` in the next sync's `results`.
 
 | action | value | Does |
@@ -141,9 +141,9 @@ returns `{"id", "ok", "error"}` in the next sync's `results`.
 | `play_stream` | link | Play a stream or file link now. |
 | `set_plan` | object with `schedule`, `schedule_on`, `use_hours`, `hours`, `closed_mode` | Replace the schedule only. |
 | `announce` | announcement name or id, or a sound file / link | Play it now over the music. |
-| `check_update` | — | Look for a new T-Play release now (installs it if automatic updates are on). |
+| `check_update` | — | Look for a new Pulse release now (installs it if automatic updates are on). |
 | `backup_now` | — | Copy the settings of every zone on that computer to its backups folder. |
-| `restart` | — | Close T-Play on that computer cleanly (stop playing, save, free the one-copy lock) and start it again as a new process, playing again. Music stops for about a minute. Only this zone's window restarts. It cannot start a closed or sleeping computer. Add `"at"` (ISO time the command was made) to the command: a restart older than 5 minutes, one already handled (same `id`), or one within 2 minutes of an earlier restart is refused with `"ok": false`, so a restart can never loop. The `"ok"` result goes to Talio in the closing (`shutdown`) message. Needs T-Play 0.6.1 or newer (Talio disables the button for older versions). |
+| `restart` | — | Close Pulse on that computer cleanly (stop playing, save, free the one-copy lock) and start it again as a new process, playing again. Music stops for about a minute. Only this zone's window restarts. It cannot start a closed or sleeping computer. Add `"at"` (ISO time the command was made) to the command: a restart older than 5 minutes, one already handled (same `id`), or one within 2 minutes of an earlier restart is refused with `"ok": false`, so a restart can never loop. The `"ok"` result goes to Talio in the closing (`shutdown`) message. Needs Pulse 0.6.1 or newer (Talio disables the button for older versions). |
 
 Unknown actions come back with `"ok": false`.
 
@@ -159,7 +159,7 @@ Unknown actions come back with `"ok": false`.
 
 ## 6. Testing
 
-T-Play's tests run against a pretend Talio server (`tests/test_talio.py`). For Talio's own testing, a zone
+Pulse's tests run against a pretend Talio server (`tests/test_talio.py`). For Talio's own testing, a zone
 can point at `http://127.0.0.1:<port>/…` (plain http is accepted only for this computer).
 
 ## Full control of the app (since 0.4.1)
@@ -185,12 +185,12 @@ phone-remote PINs, the mail password, LINE/Telegram tokens and the Talio key sta
 
 ### Join codes and the zone's place (0.5.0)
 
-`device.join_code` (optional) is a location's join code from Talio › T-Play › Locations & players, e.g. `K7QF-2M9X`.
-With it, a T-Play whose device key Talio does not know yet becomes a zone of that location at once, already
+`device.join_code` (optional) is a location's join code from Talio › Pulse › Locations & players, e.g. `K7QF-2M9X`.
+With it, a Pulse whose device key Talio does not know yet becomes a zone of that location at once, already
 approved. A wrong code is answered `403` with `"join_error": true`.
 
 Every answer to an approved zone holds `place`: `{"business": "Riverside Hotel", "location": "Main building"}`.
-T-Play shows these names (its business name and outlet follow Talio). The first answer after joining with a code
+Pulse shows these names (its business name and outlet follow Talio). The first answer after joining with a code
 also holds `joined` with the same two names.
 
 The `status` also holds `smooth`: `{"on", "seconds", "playing", "state", "depth", "drops_hour"}` for the buffer.
@@ -208,24 +208,24 @@ playlists are left out when they are very large).
 ### Big parts of `status` are sent only when they change
 
 `status.settings`, `status.queue` and `status.log` are no longer in every sync (the settings could be 400 KB, about
-1 GB a day per zone). T-Play sends each of them in the **first** sync after it starts, whenever it **changes**, at
+1 GB a day per zone). Pulse sends each of them in the **first** sync after it starts, whenever it **changes**, at
 least every **10 minutes**, and when Talio **asks** for it: add `"want": ["settings", "queue", "log"]` (any of the
-three) to the answer and the next sync carries them. After a failed sync (Talio not reached) T-Play sends all three
+three) to the answer and the next sync carries them. After a failed sync (Talio not reached) Pulse sends all three
 again. **Talio must keep the last value it received** for each of the three and show that when the field is missing.
 `status.queue_size` and `status.current` are still in every sync. `event: "shutdown"` carries none of the three.
 
 ### Refused devices and wrong join codes
 
-* `403` with `"join_error": true` means the **join code** was not accepted. T-Play shows that, and **stops sending
+* `403` with `"join_error": true` means the **join code** was not accepted. Pulse shows that, and **stops sending
   `device.join_code`** until the user types a different code. (Any other `403`, and every `401`, means the device key
   is refused or unknown.)
-* After a `401` or other `403` T-Play asks again only every **10 minutes** (not every 30 seconds). Settings shows
+* After a `401` or other `403` Pulse asks again only every **10 minutes** (not every 30 seconds). Settings shows
   "Refused in Talio" with a **Join again** button that makes a new device key (and uses the typed join code, if
   there is one). The first good answer puts the sync back to `poll_seconds`.
 
 ### Results of settings that could not be applied
 
-If T-Play fails to apply `config`, it still runs the `commands` of the same answer and adds one entry to the next
+If Pulse fails to apply `config`, it still runs the `commands` of the same answer and adds one entry to the next
 sync's `results`: `{"id": "config", "ok": false, "error": "…", "config_error": "…"}`.
 
 ### Schedule, announcements and hours are checked
@@ -248,10 +248,10 @@ reasons are written once each to `t-play.log`.
 
 ## Changes in the security fixes (after 0.5.4)
 
-Nothing here changes the request or the answer format. Every old Talio keeps working; a few values T-Play used to
+Nothing here changes the request or the answer format. Every old Talio keeps working; a few values Pulse used to
 accept are now refused, and one optional field tells Talio what was left out.
 
-### Which sources T-Play accepts from Talio (`config` and commands)
+### Which sources Pulse accepts from Talio (`config` and commands)
 
 One check (`tplay/sources.py`) is used for everything that can make the zone play something: `config.playlists[*][*].source`,
 `config.schedule[*].source` (kinds `stream` and `folder`), `config.announcements[*].source`, `config.fallback_folder`,
@@ -289,7 +289,7 @@ a refusal never turns into silence.
 
 The answer to `set_plan` (the zone's plan) has an extra `refused` list when items were left out for the same reason.
 
-### Zone control between T-Play computers (not Talio)
+### Zone control between Pulse computers (not Talio)
 
 Changed in the same release and **not backward compatible with 0.5.4 or older computers on the same network**: the
 network key no longer travels, requests are signed. See `docs/ZONE-CONTROL.md`. A venue with mixed versions must update
@@ -300,12 +300,12 @@ all its computers (they update themselves).
 
 > **This does not replace the building's certified fire alarm. In a fire, follow the building's alarm and evacuation plan.**
 
-An emergency announcement stops the music on T-Play computers and shows and plays a message. It is software on ordinary
+An emergency announcement stops the music on Pulse computers and shows and plays a message. It is software on ordinary
 computers: it has no supervised wiring and no battery backup, and it does not work on a computer that is off, asleep,
 muted or unplugged. The design is `docs/design/emergency-announcement.md`; venues read `docs/EMERGENCY.md`.
 
 An emergency is a **state** (the alerts that are active for a zone), not a command, so it cannot be lost by a missed
-poll: Talio always answers with the whole state, and T-Play makes itself agree with it. Three paths reach a zone and are
+poll: Talio always answers with the whole state, and Pulse makes itself agree with it. Three paths reach a zone and are
 merged by alert id: Talio (this page), signed zone control on the venue network (`ZONE-CONTROL.md`), and the local
 button and inputs.
 
@@ -330,7 +330,7 @@ Every `/sync` from 0.6.0 carries `status.emergency` (its `setup_version` is the 
 `active[].state` is `received`, `playing`, `failed` (neither the screen nor any output could start), `ended_here` or
 `cleared`. `sounds` values are `tone`, `ready`, `downloading` or `error: <why>` (the chime plays in that case).
 `inputs[].state` is `ok`, `off` or `fault: <why>` (`device not found`, `install gpiod`, `unstable`,
-`no signal for N min`, ...). An older T-Play has no `status.emergency`; Talio shows it as "Needs a T-Play update".
+`no signal for N min`, ...). An older Pulse has no `status.emergency`; Talio shows it as "Needs a Pulse update".
 While an alert is active, `status.state` is `"emergency"` and the music commands below are refused.
 
 ### `place.player`
@@ -357,9 +357,9 @@ While an alert is active, `status.state` is `"emergency"` and the music commands
   request carried.
 * An **alert** is `{"v": 1, "id": "ea_<8-32 letters or digits>", "kind": "fire|shelter|weather|custom", "title" (60),
   "text" (280), "text2" (280), "test", "at", "by" (80), "origin", "business", "players": [...], "seq",
-  "source_zone"?: {"zone_id", "port", "computer"}}`. T-Play checks every field and removes control and bidirectional
+  "source_zone"?: {"zone_id", "port", "computer"}}`. Pulse checks every field and removes control and bidirectional
   characters; an alert it cannot read is refused and logged, never half shown.
-* T-Play starts every active alert it does not have, unless it was already ended or cleared here (it never starts late).
+* Pulse starts every active alert it does not have, unless it was already ended or cleared here (it never starts late).
   It ends an alert that came from Talio when the alert is in `cleared`, or is missing from `active` in an answer whose
   `seq` is at least the alert's own (an older answer cannot end it). It never ends an alert that came from the local
   network or was raised on site because Talio does not list it, unless Talio lists it in `cleared`.
@@ -371,9 +371,9 @@ While an alert is active, `status.state` is `"emergency"` and the music commands
 `Authorization: Bearer <device token>`, body `{"seq": <last seq seen or null>, "setup_version": "<last>"}`. Each
 approved zone with emergency receiving on runs this call in a loop on its own thread, client timeout 40 s.
 Talio holds the request up to 25 s and answers `{"emergency": {...}}` as soon as `seq` differs, or
-`{"emergency": null, "seq": n}` at the end. T-Play sends the next `/wait` at once. After an error it waits 2 s, then 5 s,
+`{"emergency": null, "seq": n}` at the end. Pulse sends the next `/wait` at once. After an error it waits 2 s, then 5 s,
 then 15 s each time; `/sync` carries the same state, so a broken `/wait` costs at most one poll period. `{"wait": false}`
-means the business turned the fast path off: T-Play stops the loop for 10 minutes. A 401/403 (not approved) also rests
+means the business turned the fast path off: Pulse stops the loop for 10 minutes. A 401/403 (not approved) also rests
 the loop for 10 minutes.
 
 ### `POST /ack`
@@ -393,7 +393,7 @@ LAN paths are unchanged.
 ### Set-up from the business (`emergency.setup`)
 
 `{"emergency_texts": {kind: {"title", "text", "text2"}}, "emergency_audio": {kind or "all_clear": <link>},
-"emergency_volume" 30-100, "emergency_outputs": "all"|"zone", "emergency_hold_ms" 1000-5000}`. T-Play cleans these
+"emergency_volume" 30-100, "emergency_outputs": "all"|"zone", "emergency_hold_ms" 1000-5000}`. Pulse cleans these
 with the rules of `config` (a value out of range is ignored, not clamped), downloads recordings **at set-up time** (not at
 alarm time) through the same source policy as every other link (`sources.py`; redirects are checked too), accepts only
 audio files up to 15 MB whose first bytes fit their extension, and reports a refused or unusable recording in

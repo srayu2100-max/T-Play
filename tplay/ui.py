@@ -1,6 +1,6 @@
-"""T-Play windows: main window, now playing, desktop widget, settings, about.
+"""Pulse windows: main window, now playing, desktop widget, settings, about.
 
-The look follows the T-Play design: dark window, sidebar with LIBRARY / SOURCES /
+The look follows the Pulse design: dark window, sidebar with LIBRARY / SOURCES /
 PLAYLISTS / STARTUP sections, a queue page with a header block and track table,
 an icon control bar with a seek bar that shows the buffer, and a full-window
 Now playing view.
@@ -40,7 +40,7 @@ def clock(ms):
 
 
 def app_icon():
-    """The T-Play icon, drawn in code so no image file is needed."""
+    """The Pulse icon, drawn in code so no image file is needed."""
     pixmap = QtGui.QPixmap(256, 256)
     pixmap.fill(Qt.transparent)
     painter = QtGui.QPainter(pixmap)
@@ -204,7 +204,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_timer = QtCore.QTimer(self)
         self.schedule_timer.timeout.connect(self.run_schedule)
         self.schedule_timer.start(15000)
-        # Zone control from other T-Play computers (off until turned on in Settings).
+        # Zone control from other Pulse computers (off until turned on in Settings).
         self.control = None
         self.talio_refused = []         # sources Talio's last settings asked for that this computer does not allow
         self.volume_before_mute = None
@@ -213,8 +213,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.zone = settings["zone_name"]
         # Talio licence (owner, 23 Dec 2026: "make all the apps communicate with the licence control"): the main window
-        # checks this computer's T-Play licence file and, when online, tells the Talio Licensing Portal once a day that
-        # T-Play is installed here (zones on this computer share its install number). Nothing is locked. About T-Play
+        # checks this computer's Pulse licence file and, when online, tells the Talio Licensing Portal once a day that
+        # Pulse is installed here (zones on this computer share its install number). Nothing is locked. About Pulse
         # shows the licence and loads a licence file (talio_licence.py, a copy of Talio-Enterprise-Suite apps-licence).
         self.licence = None
         if not self.zone and not os.environ.get("TPLAY_NO_TALIO"):
@@ -302,8 +302,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.player.available:
             hint = ("On Linux, install your system's libva and PulseAudio packages "
                     "(Ubuntu/Debian: sudo apt install libva2 libva-drm2 libpulse0)." if sys.platform.startswith("linux")
-                    else "Reinstall T-Play.")
-            banner = label("T-Play's audio engine could not start, so nothing can play. %s\nDetails: %s"
+                    else "Reinstall Pulse.")
+            banner = label("Pulse's audio engine could not start, so nothing can play. %s\nDetails: %s"
                            % (hint, self.player.error or "unknown"), "banner", word_wrap=True)
             outer.addWidget(banner)
 
@@ -341,7 +341,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page(self.PAGE_SONGS)
 
     def _header(self):
-        name = label("T-Play · %s" % self.zone if self.zone else "T-Play", "appname")
+        name = label("Pulse · %s" % self.zone if self.zone else "Pulse", "appname")
         self.search_edit = QtWidgets.QLineEdit()
         self.search_edit.setPlaceholderText("Search library")
         self.search_edit.setAccessibleName("Search library")
@@ -352,7 +352,7 @@ class MainWindow(QtWidgets.QMainWindow):
         search = frame("searchfield", hbox(search_icon, self.search_edit, spacing=8, margins=(10, 0, 6, 0)))
         search.setFixedSize(280, 34)
         links = []
-        for text, slot in (("About T-Play", self.open_about), ("Settings", self.open_settings),
+        for text, slot in (("About Pulse", self.open_about), ("Settings", self.open_settings),
                            ("Desktop widget", self.toggle_widget), ("Now playing", self.show_now_playing)):
             button = text_button(text, name="link")
             button.clicked.connect(slot)
@@ -555,7 +555,7 @@ class MainWindow(QtWidgets.QMainWindow):
         back = text_button("Back to library", name="link")
         back.setIcon(icon("back", SOFT, size=14))
         back.clicked.connect(self.show_library)
-        bar = frame("header", hbox(label("T-Play", "appname"), None, back, spacing=4, margins=(16, 4, 16, 4)))
+        bar = frame("header", hbox(label("Pulse", "appname"), None, back, spacing=4, margins=(16, 4, 16, 4)))
 
         self.art = ArtTile(320, 16)
         self.now_title = label("", "heading", word_wrap=True)
@@ -689,7 +689,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return bar
 
     def _build_tray(self):
-        """Menu-bar / system-tray icon, so T-Play keeps playing with its window closed."""
+        """Menu-bar / system-tray icon, so Pulse keeps playing with its window closed."""
         if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QtWidgets.QSystemTrayIcon(app_icon(), self)
@@ -700,7 +700,7 @@ class MainWindow(QtWidgets.QMainWindow):
         menu.addAction("Previous", self.previous_track)
         menu.addSeparator()
         menu.addAction("Emergency…", self.open_emergency)
-        menu.addAction("Show T-Play", self.show_window)
+        menu.addAction("Show Pulse", self.show_window)
         menu.addAction("Quit", self.quit)
         self.tray_menu = menu
         self.tray.setContextMenu(menu)
@@ -722,7 +722,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def quit(self):
         if self.emergency.active() and not getattr(self, "force_quit", False):
-            self.statusBar().showMessage("An emergency message is active: T-Play will not close until the All clear "
+            self.statusBar().showMessage("An emergency message is active: Pulse will not close until the All clear "
                                          "(or End here).", 15000)
             return
         self.quitting = True
@@ -1186,8 +1186,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh()
 
     def check_login_entry(self):
-        """Once after start: copies of T-Play.exe in the Windows Startup folder cannot start (see
-        autostart.broken_startup_copies); and the "open at login" entry must hold this T-Play's command."""
+        """Once after start: copies of Pulse.exe in the Windows Startup folder cannot start (see
+        autostart.broken_startup_copies); and the "open at login" entry must hold this Pulse's command."""
         from . import applog
         try:
             if sys.platform == "win32":
@@ -1200,8 +1200,8 @@ class MainWindow(QtWidgets.QMainWindow):
             applog.write("login entry check failed: %s" % error)
 
     def offer_startup_copy_cleanup(self):
-        """T-Play.exe copied on its own into the Startup folder fails at every login (it needs the _internal folder
-        beside it). Offer to move it away and turn on T-Play's own "Open T-Play when I log in"."""
+        """Pulse.exe copied on its own into the Startup folder fails at every login (it needs the _internal folder
+        beside it). Offer to move it away and turn on Pulse's own "Open Pulse when I log in"."""
         from . import applog
         found = [path for folder in autostart.startup_folders() for path in autostart.broken_startup_copies(folder)]
         declined = os.path.join(zones.base_dir(), "startup-copy-declined")      # one answer for every zone
@@ -1221,9 +1221,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
         answer = QtWidgets.QMessageBox.question(
             self, APP_NAME,
-            "A copy of T-Play in your Windows Startup folder cannot start, because T-Play needs the other files it "
-            "was installed with (Windows says \"Failed to load Python DLL\"):\n\n%s\n\nMove it away and use T-Play's "
-            "own \"Open T-Play when I log in\" instead? (The copy is kept in %s.)"
+            "A copy of Pulse in your Windows Startup folder cannot start, because Pulse needs the other files it "
+            "was installed with (Windows says \"Failed to load Python DLL\"):\n\n%s\n\nMove it away and use Pulse's "
+            "own \"Open Pulse when I log in\" instead? (The copy is kept in %s.)"
             % ("\n".join(found), self.removed_startup_folder()))
         if answer != QtWidgets.QMessageBox.Yes:
             self.decline_startup_copy()                              # not asked again
@@ -1238,7 +1238,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if failed:
             self.decline_startup_copy()                              # said once, plainly; not asked again
             QtWidgets.QMessageBox.warning(
-                self, APP_NAME, "T-Play could not move these files (Windows says: %s):\n\n%s\n\nThey are in a folder "
+                self, APP_NAME, "Pulse could not move these files (Windows says: %s):\n\n%s\n\nThey are in a folder "
                 "that needs an administrator. Ask an administrator to delete them, or delete them yourself from "
                 "File Explorer (press Win+R and type shell:startup, or shell:common startup)."
                 % (failed[0][1], "\n".join(p for p, _e in failed)))
@@ -1254,8 +1254,8 @@ class MainWindow(QtWidgets.QMainWindow):
             pass
 
     def removed_startup_folder(self):
-        return os.path.join(os.environ.get("APPDATA") or os.path.dirname(self.settings.directory), "T-Play",
-                            "removed-startup")
+        # Inside the main settings folder (the old folder of a computer installed before the rename, else the Pulse one).
+        return os.path.join(zones.base_dir(), "removed-startup")
 
     def set_startup(self, on):
         try:
@@ -1272,15 +1272,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_startup_note()
 
     def update_startup_note(self):
-        self.startup_note.setText("On: T-Play opens at login and resumes the last queue."
-                                  if self.startup_check.isChecked() else "Off: T-Play stays closed after a restart.")
+        self.startup_note.setText("On: Pulse opens at login and resumes the last queue."
+                                  if self.startup_check.isChecked() else "Off: Pulse stays closed after a restart.")
 
     def apply_output(self):
         """Play through the sound output chosen in Settings (or the system default)."""
         wanted = self.settings["audio_output"]
         if wanted and not self.player.set_output(wanted):
             self.player.set_output("")
-            self.statusBar().showMessage("The sound output “%s” is not connected, so T-Play is using the "
+            self.statusBar().showMessage("The sound output “%s” is not connected, so Pulse is using the "
                                          "computer's default output." % (self.settings["audio_output_name"]
                                                                          or "chosen"), 15000)
         elif not wanted:
@@ -1386,7 +1386,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 from . import smooth
                 if self.settings["stream_buffer_s"] and smooth.can_buffer(source) and not os.environ.get("TPLAY_NO_SMOOTH") \
                         and time.time() >= self.smooth_off_until.get(source, 0):
-                    # Through T-Play's buffer in memory: drops shorter than it are never heard (8 Dec 2026).
+                    # Through Pulse's buffer in memory: drops shorter than it are never heard (8 Dec 2026).
                     if self.smooth_server is None:
                         self.smooth_server = smooth.SmoothServer()
                     self.smooth_link = source
@@ -1923,7 +1923,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     return True
                 continue
             try:
-                request = urllib.request.Request(track.source, headers={"User-Agent": "T-Play"})
+                request = urllib.request.Request(track.source, headers={"User-Agent": "Pulse"})
                 from .net import ssl_context
                 with urllib.request.urlopen(request, timeout=5, context=ssl_context()) as response:
                     response.read(1)
@@ -2085,7 +2085,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
 
     def first_setup(self):
-        """The business setup, the first time T-Play opens. Music keeps playing while it is open."""
+        """The business setup, the first time Pulse opens. Music keeps playing while it is open."""
         if self.settings["setup_done"] or self.zone:
             return
         from .setup_ui import BusinessSetupDialog
@@ -2201,7 +2201,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.schedule_missing = item["id"]
                 from . import applog
                 applog.write("schedule: %s not found; trying again every 15 seconds" % item["name"])
-                self.statusBar().showMessage("The schedule wants to play “%s”, but it cannot be found. T-Play keeps "
+                self.statusBar().showMessage("The schedule wants to play “%s”, but it cannot be found. Pulse keeps "
                                              "trying." % item["name"], 30000)
             return False
         self.schedule_missing = None
@@ -2606,12 +2606,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if ident and ident in seen:
             raise ValueError("Restart ignored: this command was already handled.")
         if 0 <= time.time() - last < self.RESTART_COOLDOWN_S:
-            raise ValueError("Restart ignored: T-Play restarted a moment ago.")
+            raise ValueError("Restart ignored: Pulse restarted a moment ago.")
         try:
             with open(path, "w", encoding="utf-8") as f:                 # before anything else, so a loop is never possible
                 json.dump({"seen": (seen + [ident] if ident else seen)[-20:], "last": time.time()}, f)
         except OSError as error:
-            raise ValueError("Restart ignored: T-Play cannot write its settings folder (%s)." % error)
+            raise ValueError("Restart ignored: Pulse cannot write its settings folder (%s)." % error)
         self.player.stop()
         self.save_queue()
         try:
@@ -2622,8 +2622,8 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             zones.relaunch(os.getpid(), self.zone, ["--autoplay"] + ([background] if background else []))
         except OSError as error:
-            raise ValueError("T-Play could not start again: %s" % error)
-        applog.write("Restart asked by Talio (%s): closing; a new T-Play starts." % (ident or "no id"))
+            raise ValueError("Pulse could not start again: %s" % error)
+        applog.write("Restart asked by Talio (%s): closing; a new Pulse starts." % (ident or "no id"))
         self.restarting = True
 
     def finish_restart(self):
@@ -2693,7 +2693,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if update is None:
             if manual:
-                QtWidgets.QMessageBox.information(self, APP_NAME, "T-Play %s is the newest version."
+                QtWidgets.QMessageBox.information(self, APP_NAME, "Pulse %s is the newest version."
                                                   % updater.current_version())
             return
         self.pending_update = update
@@ -2705,7 +2705,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if blocked and not manual:               # said once; no download every few hours that fails again
             kind = None
         can_install = bool(kind)
-        self.update_text.setText("T-Play %s is available. You have %s." % (update.version, updater.current_version()))
+        self.update_text.setText("Pulse %s is available. You have %s." % (update.version, updater.current_version()))
         self.update_action.setText("Update now" if can_install else "Download")
         self.update_bar.show()
 
@@ -2713,7 +2713,7 @@ class MainWindow(QtWidgets.QMainWindow):
         update = self.pending_update
         if update is None:
             return
-        if self.emergency.blocking():             # never restart T-Play in the middle of an emergency message
+        if self.emergency.blocking():             # never restart Pulse in the middle of an emergency message
             self.statusBar().showMessage("The update waits until the emergency message is over.", 15000)
             return
         if not updater.install_kind():
@@ -2727,7 +2727,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         self.updating = True
         self.update_action.setEnabled(False)
-        self.update_text.setText("Downloading T-Play %s…" % update.version)
+        self.update_text.setText("Downloading Pulse %s…" % update.version)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
         self.update_progress.show()
@@ -2757,11 +2757,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.settings.save()
         except OSError:
             pass
-        applog.write("T-Play %s was not installed: %s" % (update.version, error))
+        applog.write("Pulse %s was not installed: %s" % (update.version, error))
         self.updating = False
         self.update_action.setEnabled(True)
         self.update_action.setText("Download")
-        self.update_text.setText("T-Play %s is available, but %s" % (update.version, str(error)[0].lower() + str(error)[1:]))
+        self.update_text.setText("Pulse %s is available, but %s" % (update.version, str(error)[0].lower() + str(error)[1:]))
         self.update_bar.show()
 
     def on_update_progress(self, percent, done, total):
@@ -2769,18 +2769,18 @@ class MainWindow(QtWidgets.QMainWindow):
         mb = 1024 * 1024
         if percent < 0:                                  # size not known: a moving bar and the MB so far
             self.update_progress.setRange(0, 0)
-            self.update_text.setText("Downloading T-Play %s… %.1f MB" % (version, done / mb))
+            self.update_text.setText("Downloading Pulse %s… %.1f MB" % (version, done / mb))
             return
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(percent)
-        self.update_text.setText("Downloading T-Play %s… %d%% (%.1f of %.1f MB)" % (version, percent, done / mb, total / mb))
+        self.update_text.setText("Downloading Pulse %s… %d%% (%.1f of %.1f MB)" % (version, percent, done / mb, total / mb))
 
     def on_update_ready(self, path, error):
         self.update_progress.hide()
         if not error and self.emergency.blocking():
             self.updating = False
             self.update_action.setEnabled(True)
-            self.update_text.setText("T-Play %s is downloaded. Press Update now after the emergency message is over."
+            self.update_text.setText("Pulse %s is downloaded. Press Update now after the emergency message is over."
                                      % (self.pending_update.version if self.pending_update else ""))
             return
         if error:
@@ -2790,12 +2790,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.update_action.setEnabled(True)
             self.update_text.setText("The update could not be downloaded: %s" % error)
             return
-        self.update_text.setText("Installing T-Play %s. T-Play will restart and keep playing…"
+        self.update_text.setText("Installing Pulse %s. Pulse will restart and keep playing…"
                                  % self.pending_update.version)
         QtWidgets.QApplication.processEvents()
         if not zones.claim_update():
             # Another zone on this computer is installing this update; it will restart this window too.
-            self.update_text.setText("Another T-Play zone on this computer is installing T-Play %s."
+            self.update_text.setText("Another Pulse zone on this computer is installing Pulse %s."
                                      % self.pending_update.version)
             return
         try:
@@ -2876,7 +2876,7 @@ class MiniWidget(QtWidgets.QWidget):
         self.play.clicked.connect(main.toggle_play)
         nxt = icon_button("next", "Next track")
         nxt.clicked.connect(lambda: main.next_track(auto=False))
-        show = text_button("Open T-Play", name="link")
+        show = text_button("Open Pulse", name="link")
         show.clicked.connect(self.open_main)
         card = QtWidgets.QWidget()
         card.setObjectName("card")
@@ -3012,14 +3012,14 @@ class NetworkStreamDialog(QtWidgets.QDialog):
 class AboutDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("About T-Play")
+        self.setWindowTitle("About Pulse")
         self.setStyleSheet(style_sheet())
         self.setFont(app_font())
         self.resize(520, 660)
         self.setMinimumSize(420, 420)
         logo = QtWidgets.QLabel()
         logo.setPixmap(app_icon().pixmap(72, 72))
-        name = label("T-Play")
+        name = label("Pulse")
         name.setStyleSheet("font-size: 28px; font-weight: 700;")
         version = label("Version %s" % __version__, "muted")
         suite = label(SUITE)
@@ -3034,7 +3034,7 @@ class AboutDialog(QtWidgets.QDialog):
         contact.setTextFormat(Qt.RichText)
         contact.setOpenExternalLinks(True)
         contact.setAccessibleName("Contact %s" % CONTACT)
-        # The T-Play licence on this computer (Talio Licensing Portal), and a way to load the licence file.
+        # The Pulse licence on this computer (Talio Licensing Portal), and a way to load the licence file.
         from . import talio_licence
         runner = getattr(parent, "licence", None)
         state = runner.status() if runner else talio_licence.current("tplay")
@@ -3044,10 +3044,10 @@ class AboutDialog(QtWidgets.QDialog):
         licence.setStyleSheet("font-size: 13px;")
         load = text_button("Load licence file…")
         load.setObjectName("loadLicence")
-        load.setAccessibleName("Load the T-Play licence file")
+        load.setAccessibleName("Load the Pulse licence file")
 
         def load_file():
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose the T-Play licence file", "", "Talio licence (*.lic *.json *.txt)")
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose the Pulse licence file", "", "Talio licence (*.lic *.json *.txt)")
             if not path:
                 return
             try:
@@ -3060,9 +3060,9 @@ class AboutDialog(QtWidgets.QDialog):
                 if runner:
                     runner.recheck()
                 licence.setText(done["message"])
-                QtWidgets.QMessageBox.information(self, "T-Play licence", "Licence loaded.\n\n" + done["message"])
+                QtWidgets.QMessageBox.information(self, "Pulse licence", "Licence loaded.\n\n" + done["message"])
             else:
-                QtWidgets.QMessageBox.warning(self, "T-Play licence", "That file was not loaded.\n\n" + done["message"])
+                QtWidgets.QMessageBox.warning(self, "Pulse licence", "That file was not loaded.\n\n" + done["message"])
         load.clicked.connect(load_file)
         disclaimer_title = label("DISCLAIMER", "section")
         disclaimer_text = label(DISCLAIMER, "muted", word_wrap=True)
@@ -3109,7 +3109,7 @@ class SettingsDialog(QtWidgets.QDialog):
         before_login = QtWidgets.QCheckBox()
         before_login.setEnabled(False)
         before_login.setToolTip("Windows and macOS give apps no sound before someone logs in. "
-                                "Use automatic login with “Open T-Play when I log in” instead.")
+                                "Use automatic login with “Open Pulse when I log in” instead.")
         self.offline = QtWidgets.QCheckBox()
         self.offline.setChecked(settings["offline"])
         self.cache_gb = QtWidgets.QComboBox()
@@ -3170,7 +3170,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_url.setMaximumWidth(320)
         self.talio_token = QtWidgets.QLineEdit(settings["talio_token"])
         self.talio_token.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.talio_token.setPlaceholderText("Made by T-Play when it joins")
+        self.talio_token.setPlaceholderText("Made by Pulse when it joins")
         self.talio_token.setMaximumWidth(320)
         self.talio_code = QtWidgets.QLineEdit(settings["talio_join_code"])
         self.talio_code.setPlaceholderText("e.g. K7QF-2M9X")
@@ -3191,10 +3191,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.talio_refresh.start(2000)
         self.finished.connect(self.talio_refresh.stop)
         self.network_key = QtWidgets.QLineEdit(settings["network_key"])
-        self.network_key.setPlaceholderText("Same key on every T-Play computer")
+        self.network_key.setPlaceholderText("Same key on every Pulse computer")
         self.network_key.setMaximumWidth(260)
         new_key = text_button("New key")
-        new_key.setToolTip("Make a new random key. Then type the same key on your other T-Play computers.")
+        new_key.setToolTip("Make a new random key. Then type the same key on your other Pulse computers.")
         new_key.clicked.connect(self.make_key)
         self.zone_alerts = QtWidgets.QCheckBox()
         self.zone_alerts.setChecked(settings["zone_alerts"])
@@ -3377,18 +3377,18 @@ class SettingsDialog(QtWidgets.QDialog):
                                   "play, pause or change music from anywhere. Only outgoing connections: no ports "
                                   "to open, no VPN."),
                          row("Join code", self.talio_code,
-                             note="From Talio › T-Play › Locations & players. With it this %s joins that location at "
+                             note="From Talio › Pulse › Locations & players. With it this %s joins that location at "
                                   "once, already approved, and takes its business and location names from Talio."
                                   % ("zone" if settings["zone_name"] else "window")),
                          row("Device key", self.talio_token,
-                             note="Made by T-Play itself: this zone joins Talio and waits until an administrator "
-                                  "approves it (T-Play Controller › Players). Kept on this computer, never exported."),
+                             note="Made by Pulse itself: this zone joins Talio and waits until an administrator "
+                                  "approves it (Pulse Controller › Players). Kept on this computer, never exported."),
                          row("Talio address", self.talio_url),
                          row("Status", self.talio_state, talio_now, self.talio_join_again),
                          spacing=0)
         body = vbox(label("STARTUP", "section"),
-                    row("Open T-Play when I log in", self.login),
-                    row("Start playing when T-Play opens", self.autoplay),
+                    row("Open Pulse when I log in", self.login),
+                    row("Start playing when Pulse opens", self.autoplay),
                     row("Keep the computer awake while music plays", self.keep_awake,
                         note="A computer that goes to sleep stops the music and the internet. The screen can still "
                              "turn off."),
@@ -3427,14 +3427,14 @@ class SettingsDialog(QtWidgets.QDialog):
             zone_rows.append(row(other or "Main window", open_button))
         add_zone = text_button("Add zone…")
         add_zone.clicked.connect(self.add_zone)
-        zone_rows.append(row("Each zone is its own T-Play window with its own queue, volume and sound output.",
+        zone_rows.append(row("Each zone is its own Pulse window with its own queue, volume and sound output.",
                              add_zone))
         zone_box = vbox(label("ZONES ON THIS COMPUTER", "section"), *zone_rows, spacing=0)
         control = vbox(label("ZONE CONTROL", "section"),
-                       row("Allow other T-Play computers to control this one", self.control_on,
+                       row("Allow other Pulse computers to control this one", self.control_on,
                            note="They can see what plays here and change music and volume, with the network key."),
                        row("Network key", self.network_key, new_key,
-                           note="Use the same key on every T-Play computer of your business. Keep it private."),
+                           note="Use the same key on every Pulse computer of your business. Keep it private."),
                        row("Listen only on this address", self.control_bind,
                            note="Zone control and the phone remote listen on every network card. To keep them off a "
                                 "guest network, type this computer's address on the business network (for example "
@@ -3468,15 +3468,15 @@ class SettingsDialog(QtWidgets.QDialog):
                     spacing=0)
         stream_backup = vbox(label("SMOOTH LIVE STREAMS", "section"),
                              row("Buffer", self.buffer_s,
-                                 note="For an unstable internet. T-Play keeps the last part of the live stream in memory "
+                                 note="For an unstable internet. Pulse keeps the last part of the live stream in memory "
                                       "and plays it this far behind live: when the internet drops, the music goes on "
-                                      "from memory while T-Play reconnects. Drops shorter than this are never heard. "
+                                      "from memory while Pulse reconnects. Drops shorter than this are never heard. "
                                       "Nothing is saved on the computer. A new stream starts after this many seconds."),
                              label("OFFLINE BACKUP FOR LIVE STREAMS", "section"),
                              row("My licence for this stream allows recording and replaying it: record it, and play "
                                  "the recording when the internet drops", self.backup_on,
                                  note="Goes back to the live stream as soon as the internet returns. The recording is "
-                                      "locked to T-Play on this computer: it does not play anywhere else and is never "
+                                      "locked to Pulse on this computer: it does not play anywhere else and is never "
                                       "exported. Plain internet-radio links only (not .m3u8 or udp)."),
                              row("Keep the last", self.backup_hours, note="700 minutes is about 11 hours 40 minutes: about 700 MB at 128 kbit/s."),
                              row("Delay mode: play the stream a few minutes behind live, from the recording",
@@ -3515,7 +3515,7 @@ class SettingsDialog(QtWidgets.QDialog):
                      spacing=0)
         backup = vbox(label("BACKUP", "section"),
                       row("Automatic backups", restore,
-                          note="T-Play copies its settings every day and before every update, and keeps the "
+                          note="Pulse copies its settings every day and before every update, and keeps the "
                                "copies for 30 days."),
                       row("Settings file", export, import_button,
                           note="Playlists, schedule, operating hours, zone control and other settings. Not the sound "
@@ -3523,7 +3523,7 @@ class SettingsDialog(QtWidgets.QDialog):
                       spacing=0)
         updates = vbox(label("UPDATES", "section"),
                        row("Update automatically when a new version is released", self.auto_update,
-                           note="T-Play restarts for a few seconds and keeps playing."),
+                           note="Pulse restarts for a few seconds and keeps playing."),
                        spacing=0)
         cancel = text_button("Cancel")
         cancel.clicked.connect(self.reject)
@@ -3540,7 +3540,7 @@ class SettingsDialog(QtWidgets.QDialog):
             ("Streams & offline", "Saving songs, recording streams, delay mode, quality", [offline, stream_backup]),
             ("Zones & remote", "Zones on this computer, control, phone remote, Talio", [zone_box, control, phone, talio_box]),
             ("Alerts", "E-mail, LINE and Telegram", [email, chats]),
-            ("Emergency", "Stop the music and show a message on T-Play computers", [self.emergency_page]),
+            ("Emergency", "Stop the music and show a message on Pulse computers", [self.emergency_page]),
             ("Backups", "Save and restore the settings", [backup]),
         ]
         self.pages = QtWidgets.QStackedWidget()
@@ -3625,7 +3625,7 @@ class SettingsDialog(QtWidgets.QDialog):
         try:
             answer = call_waiting(lambda: talio.sync(url, token, body), timeout=30)
             place = answer.get("place") or {}
-            self.talio_state.setText("Joined: waiting for approval in Talio (T-Play Controller › Locations & players). "
+            self.talio_state.setText("Joined: waiting for approval in Talio (Pulse Controller › Locations & players). "
                                      "Press Done." if answer.get("pending") else
                                      "Connected to %s. Press Done to keep the connection on." % " · ".join(
                                          x for x in (place.get("business"), place.get("location")) if x)
@@ -3658,7 +3658,7 @@ class SettingsDialog(QtWidgets.QDialog):
         from . import backup
         copies = backup.listing(self.settings.directory)
         if not copies:
-            QtWidgets.QMessageBox.information(self, APP_NAME, "There are no backups yet. T-Play makes the first one "
+            QtWidgets.QMessageBox.information(self, APP_NAME, "There are no backups yet. Pulse makes the first one "
                                               "a few seconds after it starts, then one every day.")
             return
         names = [backup.describe(when, reason) for _p, when, reason in copies]
@@ -3694,8 +3694,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if not notify.channels(values):
             QtWidgets.QMessageBox.information(self, APP_NAME, "Fill in Telegram or LINE first.")
             return
-        failed = call_waiting(lambda: notify.send(values, "T-Play test message",
-                                                  "Warnings from T-Play will arrive here.", include_email=False),
+        failed = call_waiting(lambda: notify.send(values, "Pulse test message",
+                                                  "Warnings from Pulse will arrive here.", include_email=False),
                               timeout=40)
         sent = [c for c in notify.channels(values) if c not in [name for name, _e in failed]]
         text = ("Sent to %s." % " and ".join(sent)) if sent else ""
@@ -3728,8 +3728,8 @@ class SettingsDialog(QtWidgets.QDialog):
         values = self.email_values()
         QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            call_waiting(lambda: mailer.send(values, "T-Play test email",
-                                             "Email alerts from T-Play work. You will get an email when a zone "
+            call_waiting(lambda: mailer.send(values, "Pulse test email",
+                                             "Email alerts from Pulse work. You will get an email when a zone "
                                              "goes silent or offline, and when it plays again."), timeout=30)
         except Exception as error:
             QtWidgets.QApplication.restoreOverrideCursor()
@@ -3741,10 +3741,10 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def export_settings(self):
         import json
-        name = "T-Play settings%s.json" % (" - " + self.zone if self.zone else "")
+        name = "Pulse settings%s.json" % (" - " + self.zone if self.zone else "")
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export settings",
                                                         os.path.join(os.path.expanduser("~"), name),
-                                                        "T-Play settings (*.json)")
+                                                        "Pulse settings (*.json)")
         if not path:
             return
         data = dict(self.settings.export_data(), tplay_settings=1, version=__version__)
@@ -3764,14 +3764,14 @@ class SettingsDialog(QtWidgets.QDialog):
         from .sources import SourcePolicy
         from .talio import clean_config_report, secure
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import settings", os.path.expanduser("~"),
-                                                        "T-Play settings (*.json)")
+                                                        "Pulse settings (*.json)")
         if not path:
             return
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict) or data.get("tplay_settings") != 1:
-                raise ValueError("This is not a T-Play settings file.")
+                raise ValueError("This is not a Pulse settings file.")
         except (OSError, ValueError) as error:
             QtWidgets.QMessageBox.warning(self, APP_NAME, "Could not read the file: %s" % error)
             return
@@ -3820,7 +3820,7 @@ class SettingsDialog(QtWidgets.QDialog):
         if refused:
             QtWidgets.QMessageBox.information(
                 self, APP_NAME, "%d item(s) in the file were left out because they point at network shares, "
-                "this computer's own network or links T-Play does not play: %s" % (len(refused), "; ".join(refused[:3])))
+                "this computer's own network or links Pulse does not play: %s" % (len(refused), "; ".join(refused[:3])))
         QtWidgets.QDialog.accept(self)      # close without saving the form over the imported values
 
     def make_key(self):
@@ -3842,8 +3842,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if ok and name:
             zones.launch(name)
             QtWidgets.QMessageBox.information(
-                self, APP_NAME, "The “%s” zone opens in its own T-Play window. In its Settings, choose the sound "
-                                "output wired to that zone, and turn on “Open T-Play when I log in”." % name)
+                self, APP_NAME, "The “%s” zone opens in its own Pulse window. In its Settings, choose the sound "
+                                "output wired to that zone, and turn on “Open Pulse when I log in”." % name)
 
     def browse(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Fallback folder")
@@ -3925,7 +3925,7 @@ class SettingsDialog(QtWidgets.QDialog):
             from .netcontrol import new_key
             key = new_key()
             QtWidgets.QMessageBox.information(self, APP_NAME, "A network key was made for you: %s\n\nType the same "
-                                              "key on your other T-Play computers (Settings → Zone control)." % key)
+                                              "key on your other Pulse computers (Settings → Zone control)." % key)
         s["control_on"] = self.control_on.isChecked()
         s["control_bind"] = self.control_bind.text().strip()
         s["allow_private_streams"] = self.allow_private.isChecked()

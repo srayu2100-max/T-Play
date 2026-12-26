@@ -23,7 +23,7 @@ def qapp():
 
 class FakeTalio:
     def __init__(self, answer=None):
-        """answer: a fixed answer for any device key (a new T-Play joining); else only "DEV-1" is known."""
+        """answer: a fixed answer for any device key (a new Pulse joining); else only "DEV-1" is known."""
         self.received, self.answers, self.answer = [], [], answer
         self.fail = None                 # (status, body): answer every request with this error
         fake = self
@@ -184,7 +184,7 @@ def test_a_new_tplay_joins_by_itself_and_waits_for_approval(qapp, tmp_path):
         win.settings.update({"talio_token": "", "talio_url": fake.url})
         win.talio.restart()
         token = win.settings["talio_token"]
-        assert token.startswith("tp_") and len(token) > 40            # T-Play made its own key
+        assert token.startswith("tp_") and len(token) > 40            # Pulse made its own key
         assert wait(lambda: len(fake.received) >= 1 and win.talio.pending)
         assert fake.received[0]["device"]["zone"] == "Pool"
         assert "Waiting for approval" in win.talio.describe()
@@ -279,7 +279,7 @@ def test_tests_and_app_checks_never_reach_the_real_talio(monkeypatch):
 
 def test_a_join_code_joins_the_location_and_takes_its_names(qapp, tmp_path):
     """Each business in its own box (8 Dec 2026): the location's join code is sent, and the business and location
-    names Talio has for the zone are shown in T-Play too."""
+    names Talio has for the zone are shown in Pulse too."""
     assert talio.clean_code(" k7qf 2m9x ") == "K7QF-2M9X"
     fake = FakeTalio({"commands": [], "joined": {"business": "Riverside Hotel", "location": "Main building"},
                       "place": {"business": "Riverside Hotel", "location": "Main building"}})

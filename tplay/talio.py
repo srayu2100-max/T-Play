@@ -1,12 +1,12 @@
-"""Talio connection: T-Play zones managed from the Talio Enterprise Suite web app.
+"""Talio connection: Pulse zones managed from the Talio Enterprise Suite web app.
 
-Each T-Play zone talks to Talio with one request, every POLL seconds (see docs/TALIO-API.md):
+Each Pulse zone talks to Talio with one request, every POLL seconds (see docs/TALIO-API.md):
 
     POST {talio_url}/sync          Authorization: Bearer {device token}
       sends: who this zone is, what it plays, alerts, results of earlier commands, its config version
       gets:  new settings to apply (playlists, schedule, limits, …) and commands to run (play, volume, …)
 
-Only T-Play starts connections (outgoing HTTPS), so no ports need opening at the venue and no VPN is needed.
+Only Pulse starts connections (outgoing HTTPS), so no ports need opening at the venue and no VPN is needed.
 """
 
 import hashlib
@@ -169,7 +169,7 @@ class JoinCodeError(PermissionError):
     """Talio did not accept the join code."""
 
 
-JOIN_CODE_TEXT = "The join code was not accepted: check it in Talio › T-Play › Locations & players."
+JOIN_CODE_TEXT = "The join code was not accepted: check it in Talio › Pulse › Locations & players."
 
 
 def post_json(url, token, route, body, timeout=20):
@@ -187,6 +187,8 @@ def post_json(url, token, route, body, timeout=20):
     request = urllib.request.Request(secure(url).rstrip("/") + "/" + route, data=json.dumps(body).encode("utf-8"),
                                      headers={"Authorization": "Bearer " + token,
                                               "Content-Type": "application/json",
+                                              # The product token stays "T-Play": it is part of the protocol that
+                                              # docs/TALIO-API.md describes, and Talio may read it.
                                               "User-Agent": "T-Play/%s" % __version__})
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_context()))
     try:
@@ -209,7 +211,7 @@ def post_json(url, token, route, body, timeout=20):
     except (OSError, ValueError) as error:
         raise RuntimeError("Could not reach Talio: %s" % (getattr(error, "reason", None) or error))
     if not isinstance(answer, dict):
-        raise RuntimeError("Talio sent something T-Play does not understand.")
+        raise RuntimeError("Talio sent something Pulse does not understand.")
     return answer
 
 
@@ -347,8 +349,8 @@ class Connection(QtCore.QObject):
         self.channel = None
 
     def ensure_token(self):
-        """Each T-Play makes its own secret device key the first time, and joins Talio with it: Talio lists it as
-        waiting for approval until an administrator approves it in T-Play Controller › Players."""
+        """Each Pulse makes its own secret device key the first time, and joins Talio with it: Talio lists it as
+        waiting for approval until an administrator approves it in Pulse Controller › Players."""
         s = self.window.settings
         if s["talio_on"] and not s["talio_token"]:
             s["talio_token"] = "tp_" + secrets.token_urlsafe(32)
@@ -594,7 +596,7 @@ class Connection(QtCore.QObject):
         self.error_kind, self.last_error, self.rejected_code = "", "", ""
 
     def join_again(self):
-        """After "refused": a new device key (and the typed join code, if there is one), as a new T-Play joining."""
+        """After "refused": a new device key (and the typed join code, if there is one), as a new Pulse joining."""
         s = self.window.settings
         s["talio_token"] = "tp_" + secrets.token_urlsafe(32)
         s.save()
@@ -604,7 +606,7 @@ class Connection(QtCore.QObject):
         self.restart()
 
     def note_place(self, place, joined=False):
-        """The business and location Talio has for this zone (each business in its own box, 8 Dec 2026): T-Play
+        """The business and location Talio has for this zone (each business in its own box, 8 Dec 2026): Pulse
         shows the same names, so the computer and Talio never disagree."""
         if not isinstance(place, dict):
             return
@@ -672,13 +674,13 @@ class Connection(QtCore.QObject):
         if not s["talio_token"]:
             return "Joining Talio…"
         if self.pending and not self.last_error:
-            return ("Waiting for approval in Talio (T-Play Controller › Locations & players). Or type the location's "
+            return ("Waiting for approval in Talio (Pulse Controller › Locations & players). Or type the location's "
                     "join code here.")
         if self.error_kind == "refused":
-            return "%s T-Play asks again every %d minutes. Press Join again to make a new device key." % (
+            return "%s Pulse asks again every %d minutes. Press Join again to make a new device key." % (
                 self.last_error.rstrip(".") + ".", REFUSED_POLL_SECONDS // 60)
         if self.error_kind == "join_code":
-            return self.last_error + " T-Play stops sending it until you change it."
+            return self.last_error + " Pulse stops sending it until you change it."
         if self.last_error:
             return self.last_error
         if self.last_ok is None:

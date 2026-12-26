@@ -1,7 +1,7 @@
 """Where music may come from when the request does not come from someone sitting at this computer.
 
 Talio (settings and commands), the zone controller's network key and the phone remote's manager PIN can all
-tell T-Play to play "a source". A source such as \\\\attacker\\share\\a.mp3 makes a Windows PC open a network
+tell Pulse to play "a source". A source such as \\\\attacker\\share\\a.mp3 makes a Windows PC open a network
 share and hand the signed-in user's password hash to that computer; "file:" and "tplay-backup:" read local
 files; "ftp:", "tcp:" and others go straight to FFmpeg's protocol handlers; "http://192.168.x.x/" sends requests
 into the venue network. One check, here, is used for every such origin:
@@ -191,11 +191,11 @@ class SourcePolicy:
         if not host:
             return "no address in the link"
         if "%" in host or "\\" in text:
-            return "the address is written in a way T-Play does not accept"    # %31%32%37.0.0.1 is 127.0.0.1 to Qt
+            return "the address is written in a way Pulse does not accept"    # %31%32%37.0.0.1 is 127.0.0.1 to Qt
         try:
             host = host.encode("idna").decode("ascii")             # a name in its own script: check what it really is
         except UnicodeError:
-            return "the address is written in a way T-Play does not accept"
+            return "the address is written in a way Pulse does not accept"
         if is_private_host(host) and not self.allow_private and text not in self.known:
             return "addresses on this computer's own network are not allowed"
         return ""

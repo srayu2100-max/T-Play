@@ -1,4 +1,4 @@
-"""T-Play's own log: t-play.log next to settings.json. Kept small (the newest ~512 KB).
+"""Pulse's own log: t-play.log next to settings.json. Kept small (the newest ~512 KB).
 
 What it holds helps find problems on a venue computer: where settings were read from and whether that worked,
 saves that failed, and errors nobody saw on screen. It never holds passwords, tokens or keys."""

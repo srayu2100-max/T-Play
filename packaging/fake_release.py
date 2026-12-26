@@ -1,6 +1,6 @@
-"""Serve a pretend GitHub release of one file, for testing T-Play's updater in the build.
+"""Serve a pretend GitHub release of one file, for testing Pulse's updater in the build.
 
-    python packaging/fake_release.py T-Play-Linux.tar.gz 8765
+    python packaging/fake_release.py Pulse-Linux.tar.gz 8765
 
 Writes release.json next to the file and serves that folder on 127.0.0.1:<port>.
 """

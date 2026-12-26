@@ -1,8 +1,8 @@
-"""Several zones on one computer: each zone is its own T-Play window with its own settings folder
+"""Several zones on one computer: each zone is its own Pulse window with its own settings folder
 (queue, schedule, volume, sound output), started with  --zone NAME.
 
 Zone folders live in <settings folder>/zones/<name>. The main window (no zone) uses the settings
-folder itself. Copies of T-Play talk to each other through a local socket named after their folder
+folder itself. Copies of Pulse talk to each other through a local socket named after their folder
 ("show" brings a window forward, "quit" closes it), which is also how only one copy per zone runs.
 """
 
@@ -73,7 +73,7 @@ def _ours(path):
 def socket_name(folder):
     """What the single-copy socket of a settings folder is called. On Linux and macOS it is a file in a folder only
     this user can write to (the runtime folder, the settings folder or a private folder in the temporary folder),
-    so another user of the computer cannot make the socket first and stop T-Play from ever starting. On Windows,
+    so another user of the computer cannot make the socket first and stop Pulse from ever starting. On Windows,
     and where no safe folder exists, it is a plain name."""
     name = instance_name(folder)
     if sys.platform == "win32":
@@ -114,13 +114,13 @@ def launch_command(zone="", extra=()):
 
 
 def launch(zone="", extra=(), popen=subprocess.Popen):
-    """Start (or, if it is already running, bring forward) the T-Play window for a zone."""
+    """Start (or, if it is already running, bring forward) the Pulse window for a zone."""
     return popen(launch_command(zone, extra), close_fds=True, stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def pid_alive(pid):
-    """Is a process with this id still running? (Used by a restarted T-Play to wait for the old copy to exit.)"""
+    """Is a process with this id still running? (Used by a restarted Pulse to wait for the old copy to exit.)"""
     if pid <= 0:
         return False
     if sys.platform == "win32":
@@ -142,7 +142,7 @@ def pid_alive(pid):
 
 
 def wait_for_exit(pid, timeout=30.0, alive=pid_alive, sleep=time.sleep, clock=time.monotonic):
-    """Wait until process `pid` has ended (T-Play started with --after-pid). True if it ended, False after `timeout`."""
+    """Wait until process `pid` has ended (Pulse started with --after-pid). True if it ended, False after `timeout`."""
     end = clock() + timeout
     while alive(pid):
         if clock() >= end:
@@ -152,7 +152,7 @@ def wait_for_exit(pid, timeout=30.0, alive=pid_alive, sleep=time.sleep, clock=ti
 
 
 def relaunch(pid, zone="", extra=(), popen=subprocess.Popen):
-    """Start this zone's T-Play again as a new process that waits for process `pid` (this one) to exit first, so the
+    """Start this zone's Pulse again as a new process that waits for process `pid` (this one) to exit first, so the
     one-copy-per-zone lock is free when it starts. Frozen build: the program itself; run from source: python -m tplay."""
     command = launch_command(zone, ["--after-pid", str(int(pid))] + list(extra))
     env = dict(os.environ)
@@ -167,7 +167,7 @@ def relaunch(pid, zone="", extra=(), popen=subprocess.Popen):
 
 
 def send(folder, message, timeout_ms=800):
-    """Send "show", "quit" or "ping" to the T-Play running on a settings folder. True if one was running.
+    """Send "show", "quit" or "ping" to the Pulse running on a settings folder. True if one was running.
     Waits until that copy has read the message (it then hangs up), so nothing is lost on any system."""
     from PySide6 import QtNetwork
     name = socket_name(folder)
@@ -206,7 +206,7 @@ def serve(server, on_message):
 
 
 def running_zones(base=None):
-    """Zones (and "" for the main window) whose T-Play is running now."""
+    """Zones (and "" for the main window) whose Pulse is running now."""
     base = base or base_dir()
     return [z for z in [""] + list_zones(base) if send(zone_dir(z, base), "ping")]
 

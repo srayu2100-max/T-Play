@@ -117,8 +117,8 @@ def test_settings_round_trip_and_bad_values(tmp_path):
 
 @pytest.mark.skipif(not __import__("sys").platform.startswith("win"), reason="Windows only")
 def test_autostart_windows(monkeypatch):
-    monkeypatch.setattr(autostart, "NAME", "T-Play-test")   # never touch a real T-Play entry
-    autostart.enable(cmd=[r"C:\Program Files\T-Play\T-Play.exe", "--autoplay"])
+    monkeypatch.setattr(autostart, "NAME", "Pulse-test")   # never touch a real Pulse entry
+    autostart.enable(cmd=[r"C:\Program Files\Pulse\Pulse.exe", "--autoplay"])
     try:
         assert autostart.is_enabled()
     finally:
@@ -213,48 +213,48 @@ def test_udp_and_rtp_links_vlc_style():
 def test_finds_broken_startup_copy(tmp_path):
     folder = tmp_path / "Startup"
     folder.mkdir()
-    (folder / "T-Play.exe").write_bytes(b"MZ")
-    (folder / "T-Play (Lobby).EXE").write_bytes(b"MZ")
+    (folder / "Pulse.exe").write_bytes(b"MZ")
+    (folder / "Pulse (Lobby).EXE").write_bytes(b"MZ")
     (folder / "Shortcut.lnk").write_bytes(b"x")
     (folder / "OtherApp.exe").write_bytes(b"MZ")
-    (folder / "T-Play.lnk").write_bytes(b"x")
+    (folder / "Pulse.lnk").write_bytes(b"x")
     found = autostart.broken_startup_copies(str(folder))
-    assert sorted(os.path.basename(p) for p in found) == ["T-Play (Lobby).EXE", "T-Play.exe"]
+    assert sorted(os.path.basename(p) for p in found) == ["Pulse (Lobby).EXE", "Pulse.exe"]
     (folder / "_internal").mkdir()                              # the whole app folder is there: it can start
     assert autostart.broken_startup_copies(str(folder)) == []
     assert autostart.broken_startup_copies(str(tmp_path / "nothing")) == []
 
 
 def test_a_broken_startup_copy_is_set_aside(tmp_path):
-    (tmp_path / "T-Play.exe").write_bytes(b"one")
-    first = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
-    (tmp_path / "T-Play.exe").write_bytes(b"two")
-    second = autostart.set_aside(str(tmp_path / "T-Play.exe"), str(tmp_path / "removed"))
+    (tmp_path / "Pulse.exe").write_bytes(b"one")
+    first = autostart.set_aside(str(tmp_path / "Pulse.exe"), str(tmp_path / "removed"))
+    (tmp_path / "Pulse.exe").write_bytes(b"two")
+    second = autostart.set_aside(str(tmp_path / "Pulse.exe"), str(tmp_path / "removed"))
     with open(first, "rb") as f1, open(second, "rb") as f2:
         assert f1.read() == b"one" and f2.read() == b"two" and first != second
-    assert not (tmp_path / "T-Play.exe").exists()
+    assert not (tmp_path / "Pulse.exe").exists()
 
 
 def test_login_entry_is_rewritten_when_the_app_moved(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     home = str(tmp_path)
-    old = ["/home/u/Downloads/T-Play/T-Play", "--autoplay"]
-    new = ["/opt/T-Play/T-Play", "--zone", "Lobby name", "--autoplay"]
+    old = ["/home/u/Downloads/Pulse/Pulse", "--autoplay"]
+    new = ["/opt/Pulse/Pulse", "--zone", "Lobby name", "--autoplay"]
     for platform in ("darwin", "linux"):
         assert autostart.current_command(platform, home, "Lobby name") is None
         assert autostart.reconcile(platform, home, new, "Lobby name") is True      # missing: made again
         assert autostart.reconcile(platform, home, new, "Lobby name") is False     # right: left alone
         autostart.enable(platform, home, old, "Lobby name")
         assert autostart.reconcile(platform, home, new, "Lobby name") is True      # old path: rewritten
-        assert autostart.current_command(platform, home, "Lobby name") == '/opt/T-Play/T-Play --zone "Lobby name" --autoplay'
+        assert autostart.current_command(platform, home, "Lobby name") == '/opt/Pulse/Pulse --zone "Lobby name" --autoplay'
 
 
 def test_no_login_entry_from_the_mounted_disk_image(monkeypatch):
-    assert "Applications" in autostart.unsuitable_location("/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play", "darwin")
-    assert autostart.unsuitable_location("/private/var/folders/x/AppTranslocation/y/d/T-Play.app/T-Play", "darwin")
-    assert autostart.unsuitable_location("/Applications/T-Play.app/Contents/MacOS/T-Play", "darwin") == ""
-    assert autostart.unsuitable_location("/Volumes/x/T-Play", "linux") == ""
-    monkeypatch.setattr(sys, "executable", "/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play")
+    assert "Applications" in autostart.unsuitable_location("/Volumes/Pulse/Pulse.app/Contents/MacOS/Pulse", "darwin")
+    assert autostart.unsuitable_location("/private/var/folders/x/AppTranslocation/y/d/Pulse.app/Pulse", "darwin")
+    assert autostart.unsuitable_location("/Applications/Pulse.app/Contents/MacOS/Pulse", "darwin") == ""
+    assert autostart.unsuitable_location("/Volumes/x/Pulse", "linux") == ""
+    monkeypatch.setattr(sys, "executable", "/Volumes/Pulse/Pulse.app/Contents/MacOS/Pulse")
     with pytest.raises(ValueError):
         autostart.enable("darwin", "/nonexistent-home")
 
@@ -262,9 +262,9 @@ def test_no_login_entry_from_the_mounted_disk_image(monkeypatch):
 def test_reconcile_never_writes_a_disk_image_path(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     home = str(tmp_path)
-    good = ["/Applications/T-Play.app/Contents/MacOS/T-Play", "--autoplay"]
+    good = ["/Applications/Pulse.app/Contents/MacOS/Pulse", "--autoplay"]
     autostart.enable("darwin", home, good)
     before = autostart.current_command("darwin", home)
-    dmg = ["/Volumes/T-Play/T-Play.app/Contents/MacOS/T-Play", "--autoplay"]
+    dmg = ["/Volumes/Pulse/Pulse.app/Contents/MacOS/Pulse", "--autoplay"]
     assert autostart.reconcile("darwin", home, dmg) is False
     assert autostart.current_command("darwin", home) == before

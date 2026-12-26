@@ -1,4 +1,4 @@
-"""Business setup: shown the first time T-Play opens, and from Settings → Business."""
+"""Business setup: shown the first time Pulse opens, and from Settings → Business."""
 
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
@@ -30,13 +30,13 @@ class BusinessSetupDialog(QtWidgets.QDialog):
     def __init__(self, settings, parent=None, first=True):
         super().__init__(parent)
         self.settings = settings
-        self.setWindowTitle("Set up T-Play" if first else "Business")
+        self.setWindowTitle("Set up Pulse" if first else "Business")
         self.setStyleSheet(style_sheet() + CARD_STYLE)
         self.setFont(app_font())
         self.setMinimumWidth(620)
 
-        heading = label("Welcome to T-Play" if first else "Your business", "heading")
-        intro = label("Part of the Talio Enterprise Suite. Tell T-Play what kind of business it plays music for. "
+        heading = label("Welcome to Pulse" if first else "Your business", "heading")
+        intro = label("Part of the Talio Enterprise Suite. Tell Pulse what kind of business it plays music for. "
                       "You can change this later in Settings.", "soft", word_wrap=True)
         self.group = QtWidgets.QButtonGroup(self)
         self.group.setExclusive(True)
@@ -69,11 +69,11 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         # approved, and takes the business and location names from Talio.
         self.join_code = QtWidgets.QLineEdit(settings["talio_join_code"])
         self.join_code.setPlaceholderText("e.g. K7QF-2M9X (optional)")
-        self.join_code.setToolTip("From Talio › T-Play › Locations & players. Leave empty to set up by hand.")
+        self.join_code.setToolTip("From Talio › Pulse › Locations & players. Leave empty to set up by hand.")
         form.addRow(label("Join code from Talio", "soft"), self.join_code)
         self.join_code.textChanged.connect(lambda _t: self.update_form())
 
-        self.done_button = text_button("Start using T-Play" if first else "Save", primary=True)
+        self.done_button = text_button("Start using Pulse" if first else "Save", primary=True)
         self.done_button.clicked.connect(self.save)
         later = text_button("Skip for now" if first else "Cancel")
         later.clicked.connect(self.skip if first else self.reject)
@@ -90,7 +90,7 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         self.start_with_computer = None
         if first:
             # A venue's music computer must play again after a restart or power cut without anyone touching it.
-            self.start_with_computer = QtWidgets.QCheckBox("Start T-Play and the music when this computer starts")
+            self.start_with_computer = QtWidgets.QCheckBox("Start Pulse and the music when this computer starts")
             self.start_with_computer.setChecked(True)
             layout.addWidget(self.start_with_computer)
         layout.addSpacing(6)
@@ -143,7 +143,7 @@ class BusinessSetupDialog(QtWidgets.QDialog):
         try:
             s.save()
         except OSError as error:
-            QtWidgets.QMessageBox.warning(self, "Not saved", "T-Play could not save its settings in %s (%s). "
+            QtWidgets.QMessageBox.warning(self, "Not saved", "Pulse could not save its settings in %s (%s). "
                                           "It will ask again next time." % (s.directory, error))
         self.accept()
 

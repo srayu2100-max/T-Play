@@ -1,7 +1,7 @@
 """Emergency announcement: the state, the checks and the sounds (no Qt, so it can be tested without a window).
 
-T-Play is background-music software. The emergency announcement stops the music and shows and plays a message on
-T-Play computers. It is NOT a certified fire alarm (see HONESTY, which is shown on every screen that sends or sets
+Pulse is background-music software. The emergency announcement stops the music and shows and plays a message on
+Pulse computers. It is NOT a certified fire alarm (see HONESTY, which is shown on every screen that sends or sets
 up an emergency message).
 
 This module has:
@@ -10,7 +10,7 @@ This module has:
     * EmergencyState: which alerts are active on one zone, priorities, what was ended, and what survives a restart;
     * the shared files that let several zones on one computer show ONE message (write_active / read_active);
     * the sounds: a generated chime, and the owner's own recordings (checked by name, size and first bytes);
-    * relay(): the signed LAN relay to the other T-Play computers.
+    * relay(): the signed LAN relay to the other Pulse computers.
 """
 
 import datetime as dt
@@ -31,7 +31,7 @@ HONESTY_SHORT = "Follow the building's fire alarm and staff instructions. This s
 
 STATE_VERSION = 1
 REMEMBER_S = 24 * 3600            # an ended or cleared alert is remembered this long and never starts again
-LAN_MAX_AGE_S = 24 * 3600         # a LAN or local alert older than this is dropped when T-Play starts
+LAN_MAX_AGE_S = 24 * 3600         # a LAN or local alert older than this is dropped when Pulse starts
 ACTIVE_STALE_S = 30               # a zone's shared file that was not renewed for this long is not shown
 MAX_ACTIVE = 20
 MAX_SOUND_BYTES = 15 * 1024 * 1024
@@ -79,7 +79,7 @@ def now_iso(clock=time.time):
 
 
 def new_id():
-    """A new alert id for an alert started by T-Play itself."""
+    """A new alert id for an alert started by Pulse itself."""
     return "ea_" + secrets.token_hex(8)
 
 
@@ -435,7 +435,7 @@ def zone_folders(base_dir):
 
 
 def end_local_state(base_dir, clock=time.time):
-    """The last-resort way out (command line --end-emergency), for a computer where T-Play is NOT running: every alert in
+    """The last-resort way out (command line --end-emergency), for a computer where Pulse is NOT running: every alert in
     every zone's emergency/state.json is ended here (remembered as ended for 24 hours, as End here does, so Talio listing it
     again does not bring it back), the shared active files and the presenter lock are removed. Nothing else in the
     settings is touched. Returns the ids that were active."""
@@ -762,7 +762,7 @@ def fetch_sound(url, folder, kind, policy, opener=None, timeout=60):
     if ext not in SOUND_EXTENSIONS:
         raise ValueError("the link does not end in %s" % "/".join(SOUND_EXTENSIONS))
     opener = opener or urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_context()), Checked())
-    request = urllib.request.Request(link, headers={"User-Agent": "T-Play-emergency"})
+    request = urllib.request.Request(link, headers={"User-Agent": "Pulse-emergency"})
     try:
         with opener.open(request, timeout=timeout) as response:
             length = response.headers.get("Content-Length")

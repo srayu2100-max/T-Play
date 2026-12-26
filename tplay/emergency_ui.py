@@ -1,7 +1,7 @@
 """Emergency announcement, the window side: the full-screen message, the panel, the hold button, and the controller
 that ties an alert to the music player, the screens, the network and Talio.
 
-T-Play is background-music software. It is NOT a certified fire alarm (see emergency.HONESTY).
+Pulse is background-music software. It is NOT a certified fire alarm (see emergency.HONESTY).
 """
 
 import datetime as dt
@@ -330,7 +330,7 @@ class EmergencyScreen(QtWidgets.QWidget):
         self.mode = "alert"
         self.colour = KINDS["fire"]["colour"]
         self.pulse_on = False
-        self.setWindowTitle("T-Play emergency message")
+        self.setWindowTitle("Pulse emergency message")
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.top_band, self.bottom_band = StripeBand(), StripeBand()
         self.icon = IconShape()
@@ -809,7 +809,7 @@ def ask_pin_dialog(parent, prompt):
     """The PIN typed in, or None when cancelled. Always on top (the emergency windows are), and a child of `parent`
     (the window that asks). The full-screen message asks for its PIN on itself instead, see EmergencyScreen.ask_pin."""
     dialog = QtWidgets.QInputDialog(parent)
-    dialog.setWindowTitle("T-Play emergency")
+    dialog.setWindowTitle("Pulse emergency")
     dialog.setLabelText(prompt)
     dialog.setTextEchoMode(QtWidgets.QLineEdit.Password)
     dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -1926,7 +1926,7 @@ class InputDialog(QtWidgets.QDialog):
         self.text.setMaxLength(280)
         self.text.setPlaceholderText("Empty: the standard text of this kind")
         self.scope = QtWidgets.QComboBox()
-        self.scope.addItem("Every T-Play computer on this network", "lan")
+        self.scope.addItem("Every Pulse computer on this network", "lan")
         self.scope.addItem("This computer only", "self")
         self.scope.setCurrentIndex(max(0, self.scope.findData(cfg.get("scope", "lan"))))
         self.release = QtWidgets.QComboBox()
@@ -2022,7 +2022,7 @@ class InputsSection(QtWidgets.QWidget):
         layout.addWidget(label("INPUTS", "section"))
         layout.addWidget(label("A relay contact on a COM port or Raspberry Pi pin, or a signed network message from a building "
                                "system, can start the message below. The contact must be a volt-free relay output that the fire "
-                               "panel's installer provides: never connect T-Play to a detector or sounder circuit. " + HONESTY, "muted", word_wrap=True))
+                               "panel's installer provides: never connect Pulse to a detector or sounder circuit. " + HONESTY, "muted", word_wrap=True))
         layout.addWidget(self.list)
         layout.addLayout(row)
         udp_row = QtWidgets.QHBoxLayout()
@@ -2219,7 +2219,7 @@ class EmergencySettingsPage(QtWidgets.QWidget):
         layout.setSpacing(10)
         layout.addWidget(label("EMERGENCY ANNOUNCEMENT", "section"))
         layout.addWidget(self.honesty)
-        layout.addWidget(label("It stops the music and shows and plays a message on T-Play computers. It has no supervised wiring and no "
+        layout.addWidget(label("It stops the music and shows and plays a message on Pulse computers. It has no supervised wiring and no "
                                "battery backup, and it fails when a computer is off, asleep, muted or unplugged.", "muted", word_wrap=True))
         layout.addWidget(self.on)
         layout.addLayout(self._pair("Emergency volume", self.volume, self.volume_text))
@@ -2275,7 +2275,7 @@ class EmergencySettingsPage(QtWidgets.QWidget):
         try:
             name = em.import_sound(path, self.settings.directory, kind)
         except ValueError as error:
-            QtWidgets.QMessageBox.warning(self, "T-Play", str(error))
+            QtWidgets.QMessageBox.warning(self, "Pulse", str(error))
             return str(error)
         sounds = dict(self.settings["emergency_sounds"] or {})
         sounds[kind] = name

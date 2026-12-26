@@ -1,6 +1,6 @@
 """Alerts by LINE and Telegram (as well as e-mail, see mailer.py).
 
-LINE: a LINE Official Account with the Messaging API (LINE Notify closed in 2025). T-Play needs its channel
+LINE: a LINE Official Account with the Messaging API (LINE Notify closed in 2025). Pulse needs its channel
 access token and the user, group or room ID to send to. Telegram: a bot from @BotFather (its token) and
 the chat or group ID.
 """

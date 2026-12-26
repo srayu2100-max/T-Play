@@ -10,7 +10,7 @@ os.environ["TPLAY_NO_AWAKE"] = "1"      # tests never change the test computer's
 
 @pytest.fixture(autouse=True)
 def separate_settings_folder(tmp_path, monkeypatch):
-    """Every test gets its own T-Play settings folder, never the real one."""
+    """Every test gets its own Pulse settings folder, never the real one."""
     monkeypatch.setenv("TPLAY_HOME", str(tmp_path / "t-play-home"))
     monkeypatch.setenv("TPLAY_NO_TALIO", "1")       # never join the real Talio from a test
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))  # "start with the computer" entries stay in the test
@@ -18,7 +18,7 @@ def separate_settings_folder(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def stop_windows_left_open():
-    """After each test, stop what every T-Play window it left open still runs, as Quit would: its control server,
+    """After each test, stop what every Pulse window it left open still runs, as Quit would: its control server,
     trigger listener, player and timers, and hide it. Left running, hundreds of them made the Windows test run so slow
     from 13 Dec that the network tests timed out (on Windows only; each test file passed alone). The windows are not
     closed: closing the last one would tell Qt the application is quitting, which later tests do not expect."""
