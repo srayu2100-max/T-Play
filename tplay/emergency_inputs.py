@@ -1,11 +1,11 @@
-"""Inputs that can start an emergency message on a T-Play computer: a signed network trigger (HTTP and UDP), and, in
+"""Inputs that can start an emergency message on a Pulse computer: a signed network trigger (HTTP and UDP), and, in
 the second half of this file, a volt-free relay contact on a serial port or a Raspberry Pi GPIO pin.
 
 An input carries only an ACTION (start, clear, test, heartbeat). What the message says, its kind, and whom it
 reaches come from the input's configuration on this computer (docs/design/emergency-announcement.md, D9): a stolen
 plain key can at worst raise an alarm, never silence one.
 
-T-Play must never be wired into a fire panel's detection or sounder circuit. See docs/EMERGENCY.md.
+Pulse must never be wired into a fire panel's detection or sounder circuit. See docs/EMERGENCY.md.
 """
 
 import hashlib
@@ -395,7 +395,7 @@ class SerialReader:
             raise OSError("cannot open %s (Windows error %d)" % (self.device, code))
         if not kernel.EscapeCommFunction(handle, 5):                              # SETDTR
             kernel.CloseHandle(handle)
-            raise OSError("%s does not let T-Play raise DTR" % self.device)
+            raise OSError("%s does not let Pulse raise DTR" % self.device)
         self.handle = handle
 
     def _read_windows(self):

@@ -1,4 +1,4 @@
-"""The Zone controller page: every T-Play zone on this network (and outlets added by address), as cards."""
+"""The Zone controller page: every Pulse zone on this network (and outlets added by address), as cards."""
 
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -420,7 +420,7 @@ class ZonesPage(QtWidgets.QWidget):
             if entry.get("alerted"):
                 text = "%s is playing again." % self.zone_name(address)
                 self.main.statusBar().showMessage(text, 15000)
-                self.email("T-Play: %s is playing again" % self.zone_name(address), text)
+                self.email("Pulse: %s is playing again" % self.zone_name(address), text)
             entry["problem"], entry["since"], entry["alerted"] = "", 0, False
         else:
             if entry.get("problem") != problem:
@@ -432,9 +432,9 @@ class ZonesPage(QtWidgets.QWidget):
                 self.main.statusBar().showMessage(text, 60000)
                 tray = getattr(self.main, "tray", None)
                 if tray is not None and tray.isVisible():
-                    tray.showMessage("T-Play: zone needs attention", text, QtWidgets.QSystemTrayIcon.Warning, 15000)
-                self.email("T-Play: %s needs attention" % self.zone_name(address),
-                           "%s\n\nSince %s. Open the Zone controller in T-Play to see it." % (
+                    tray.showMessage("Pulse: zone needs attention", text, QtWidgets.QSystemTrayIcon.Warning, 15000)
+                self.email("Pulse: %s needs attention" % self.zone_name(address),
+                           "%s\n\nSince %s. Open the Zone controller in Pulse to see it." % (
                                text, time.strftime("%H:%M on %d %b %Y", time.localtime(entry["since"]))))
         self.update_alert_box()
 
@@ -485,7 +485,7 @@ class ZonesPage(QtWidgets.QWidget):
             return False
         settings["daily_report_last"] = today
         self.main.save_queue()
-        name = settings["business_name"] or "T-Play"
+        name = settings["business_name"] or "Pulse"
         problems = [line for line in self.status_lines() if "NOT CONNECTED" in line or "reconnecting" in line]
         subject = "%s: daily music status%s" % (name, " · %d need attention" % len(problems) if problems else
                                                 " · all fine")
@@ -509,13 +509,13 @@ class ZonesPage(QtWidgets.QWidget):
     def add_address(self):
         text, ok = QtWidgets.QInputDialog.getText(
             self, "Add %s by address" % business.place(self.main.settings["business_type"]),
-            "Address of a T-Play computer (for example 10.8.0.5 or 10.8.0.5:47811).\n"
+            "Address of a Pulse computer (for example 10.8.0.5 or 10.8.0.5:47811).\n"
             "For other buildings, connect the networks with a VPN first.")
         if not ok:
             return
         address = netcontrol.normalise_address(text)
         if not address:
-            QtWidgets.QMessageBox.warning(self, "Zone controller", "That is not an address T-Play can use.")
+            QtWidgets.QMessageBox.warning(self, "Zone controller", "That is not an address Pulse can use.")
             return
         remote = list(self.main.settings["remote_outlets"])
         if address not in remote:
@@ -561,12 +561,12 @@ class ZonesPage(QtWidgets.QWidget):
     def refresh(self):
         settings = self.main.settings
         if not settings["network_key"]:
-            self.notice.setText("To control zones, give every T-Play computer the same network key: "
-                                "Settings → Zone control. Turn on “Allow other T-Play computers to control this one” "
+            self.notice.setText("To control zones, give every Pulse computer the same network key: "
+                                "Settings → Zone control. Turn on “Allow other Pulse computers to control this one” "
                                 "on each computer that plays music.")
         elif not settings["control_on"]:
             self.notice.setText("This computer can control other zones. To control this one from elsewhere too, turn "
-                                "on “Allow other T-Play computers to control this one” in Settings → Zone control.")
+                                "on “Allow other Pulse computers to control this one” in Settings → Zone control.")
         else:
             self.notice.setText("")
         self.notice_box.setVisible(bool(self.notice.text()))

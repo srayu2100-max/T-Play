@@ -1,4 +1,4 @@
-"""Every button and menu item in every T-Play window: is it wired to something, and does clicking it work?
+"""Every button and menu item in every Pulse window: is it wired to something, and does clicking it work?
 
 Dialogs, file pickers and web links are answered automatically so the clicks run unattended.
 """

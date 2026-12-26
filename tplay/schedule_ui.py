@@ -276,7 +276,7 @@ class SchedulePage(QtWidgets.QWidget):
         self.zone_pick.setMinimumWidth(200)
         self.zone_pick.activated.connect(lambda _i: self.choose_zone(self.zone_pick.currentData()))
         self.auto = QtWidgets.QCheckBox("Playing automatically")
-        self.auto.setToolTip("When on, T-Play switches music by this schedule.")
+        self.auto.setToolTip("When on, Pulse switches music by this schedule.")
         self.auto.toggled.connect(self.set_automatic)
         hours_button = text_button("Operating hours")
         hours_button.clicked.connect(self.edit_hours)

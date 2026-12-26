@@ -1,9 +1,14 @@
-name: Build T-Play
+name: Build Pulse
 
-# On every push: test T-Play on Windows, macOS and Linux, then build a
+# On every push: test Pulse on Windows, macOS and Linux, then build a
 # ready-to-run app for each and check that it plays sound.
 # Publishing a release on GitHub (or pushing a tag like v0.3.0) also attaches
 # the three downloads to that release.
+#
+# The app was called T-Play before it was renamed Pulse. Computers installed before the rename look for their update
+# under the old file names and the old layout, so every release also carries T-Play-named copies of the same app
+# ("compatibility copies": T-Play-Windows-Setup.exe, T-Play-macOS.dmg, T-Play-Linux.tar.gz, T-Play-Linux-x86_64.AppImage,
+# T-Play-Linux-amd64.deb). They can be dropped once no computer older than the rename is left.
 on:
   push:
     branches: [main]
@@ -65,6 +70,11 @@ jobs:
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v7
+      - name: Check out the code from before the rename (its updater is what computers installed earlier run)
+        uses: actions/checkout@v7
+        with:
+          ref: 62f9198916ffd4ddb5533374888fd9b70d191be7
+          path: before-rename
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -75,7 +85,7 @@ jobs:
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --windowed --name T-Play --icon assets/icon.png --add-data "tplay/fonts;tplay/fonts" run_tplay.py
+        run: pyinstaller --noconfirm --windowed --name Pulse --icon assets/icon.png --add-data "tplay/fonts;tplay/fonts" run_tplay.py
       - name: Sign the Windows app (when the certificate is set up)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -86,12 +96,12 @@ jobs:
           if (-not $env:WINDOWS_CERT_PFX) { Write-Host "No code-signing certificate yet: not signed."; exit 0 }
           [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "x64" } | Select-Object -Last 1
-          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 dist\T-Play\T-Play.exe
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 dist\Pulse\Pulse.exe
           if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
           Remove-Item cert.pfx
       - name: Build (macOS)
         if: runner.os == 'macOS'
-        run: pyinstaller --noconfirm --windowed --name T-Play --icon assets/icon.png --osx-bundle-identifier com.tplay.player --add-data "tplay/fonts:tplay/fonts" run_tplay.py
+        run: pyinstaller --noconfirm --windowed --name Pulse --icon assets/icon.png --osx-bundle-identifier com.tplay.player --add-data "tplay/fonts:tplay/fonts" run_tplay.py
       - name: macOS permissions and signing (Developer ID when the certificate is set up)
         if: runner.os == 'macOS'
         env:
@@ -99,9 +109,12 @@ jobs:
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
         run: |
-          plist=dist/T-Play.app/Contents/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'T-Play measures how loud the room is to adjust the music (nothing is recorded).'" "$plist" || true
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'T-Play finds and controls the music zones on your network.'" "$plist" || true
+          plist=dist/Pulse.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Pulse measures how loud the room is to adjust the music (nothing is recorded).'" "$plist" || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Pulse finds and controls the music zones on your network.'" "$plist" || true
+          # A login entry made before the rename starts Contents/MacOS/T-Play: a link of that name to the program, put in
+          # before signing so it is part of the signed app.
+          ln -s Pulse dist/Pulse.app/Contents/MacOS/T-Play
           if [ -n "$APPLE_CERT_P12" ]; then
             echo "$APPLE_CERT_P12" | base64 --decode > cert.p12
             security create-keychain -p tplay build.keychain
@@ -111,27 +124,30 @@ jobs:
             security set-key-partition-list -S apple-tool:,apple: -s -k tplay build.keychain
             rm cert.p12
             codesign --force --deep --options runtime --timestamp --entitlements packaging/macos/entitlements.plist \
-              --sign "$APPLE_SIGN_ID" dist/T-Play.app
+              --sign "$APPLE_SIGN_ID" dist/Pulse.app
             echo "::notice title=macOS signing::Signed with $APPLE_SIGN_ID"
           else
-            codesign --force --deep --sign - dist/T-Play.app      # no certificate yet: ad-hoc, as before
+            codesign --force --deep --sign - dist/Pulse.app      # no certificate yet: ad-hoc, as before
           fi
+          # The signature must still be valid with the link in it, and the old program name must start the app.
+          codesign --verify --deep --strict --verbose=2 dist/Pulse.app
+          dist/Pulse.app/Contents/MacOS/T-Play --smoke-test
       - name: Build (Linux)
         if: runner.os == 'Linux'
-        run: pyinstaller --noconfirm --windowed --name T-Play --add-data "tplay/fonts:tplay/fonts" run_tplay.py
+        run: pyinstaller --noconfirm --windowed --name Pulse --add-data "tplay/fonts:tplay/fonts" run_tplay.py
 
       - name: Check the built app plays sound (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\T-Play\T-Play.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          $p = Start-Process -FilePath dist\Pulse\Pulse.exe -ArgumentList '--smoke-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Smoke test failed with code $($p.ExitCode)" }
       - name: Check the built app plays sound (macOS)
         if: runner.os == 'macOS'
-        run: dist/T-Play.app/Contents/MacOS/T-Play --smoke-test
+        run: dist/Pulse.app/Contents/MacOS/Pulse --smoke-test
       - name: Check the built app plays sound (Linux)
         if: runner.os == 'Linux'
-        run: dist/T-Play/T-Play --smoke-test
+        run: dist/Pulse/Pulse --smoke-test
 
       # Live check of the hotel streams with the built app. A station being down is reported but does not stop the build.
       - name: Check the test streams (Windows)
@@ -142,7 +158,7 @@ jobs:
           $bad = 0
           foreach ($u in Get-Content .github/test-streams.txt) {
             if (-not $u.Trim()) { continue }
-            $p = Start-Process -FilePath dist\T-Play\T-Play.exe -ArgumentList '--smoke-test', $u -Wait -PassThru
+            $p = Start-Process -FilePath dist\Pulse\Pulse.exe -ArgumentList '--smoke-test', $u -Wait -PassThru
             if ($p.ExitCode -eq 0) { echo "::notice title=Stream plays (Windows)::$u" } else { echo "::error title=Stream failed (Windows)::$u"; $bad++ }
           }
           exit $bad
@@ -150,7 +166,7 @@ jobs:
         if: runner.os != 'Windows'
         continue-on-error: true
         run: |
-          app=dist/T-Play/T-Play; [ "$RUNNER_OS" = macOS ] && app=dist/T-Play.app/Contents/MacOS/T-Play
+          app=dist/Pulse/Pulse; [ "$RUNNER_OS" = macOS ] && app=dist/Pulse.app/Contents/MacOS/Pulse
           bad=0
           while read -r u; do
             [ -z "$u" ] && continue
@@ -164,7 +180,7 @@ jobs:
           SSL_CERT_FILE: /nonexistent/cert.pem
           SSL_CERT_DIR: /nonexistent
         run: |
-          app=dist/T-Play/T-Play; [ "$RUNNER_OS" = macOS ] && app=dist/T-Play.app/Contents/MacOS/T-Play
+          app=dist/Pulse/Pulse; [ "$RUNNER_OS" = macOS ] && app=dist/Pulse.app/Contents/MacOS/Pulse
           for u in $(grep '^https' .github/test-streams.txt); do
             if "$app" --stream-info "$u"; then echo "::notice title=Secure link OK ($RUNNER_OS)::$u"; exit 0; fi
           done
@@ -182,12 +198,12 @@ jobs:
             $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
           }
           $version = python -c "import tplay; print(tplay.__version__)"
-          iscc /Qp "/DMyAppVersion=$version" packaging\windows\T-Play.iss
+          iscc /Qp "/DMyAppVersion=$version" packaging\windows\Pulse.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
-          Move-Item installer\T-Play-Windows-Setup.exe T-Play-Windows-Setup.exe
-          # The portable zip says what NOT to do (copy T-Play.exe on its own), next to the exe.
-          Copy-Item "packaging\windows\READ ME.txt" "dist\T-Play\READ ME.txt"
-          Compress-Archive -Path dist\T-Play -DestinationPath T-Play-Windows-Portable.zip
+          Move-Item installer\Pulse-Windows-Setup.exe Pulse-Windows-Setup.exe
+          # The portable zip says what NOT to do (copy Pulse.exe on its own), next to the exe.
+          Copy-Item "packaging\windows\READ ME.txt" "dist\Pulse\READ ME.txt"
+          Compress-Archive -Path dist\Pulse -DestinationPath Pulse-Windows-Portable.zip
       - name: Sign the Windows installer (when the certificate is set up)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -198,25 +214,75 @@ jobs:
           if (-not $env:WINDOWS_CERT_PFX) { exit 0 }
           [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "x64" } | Select-Object -Last 1
-          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 T-Play-Windows-Setup.exe
+          & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 Pulse-Windows-Setup.exe
           if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
           Remove-Item cert.pfx
           Write-Host "::notice title=Windows signing::App and installer signed"
+      - name: Compatibility copy of the Windows installer (for computers installed before the rename)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item Pulse-Windows-Setup.exe T-Play-Windows-Setup.exe
       - name: Check the Windows installer installs, plays and uninstalls
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $p = Start-Process .\T-Play-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LOG=install.log' -Wait -PassThru
+          $p = Start-Process .\Pulse-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LOG=install.log' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 20; throw "Setup exited with $($p.ExitCode)" }
-          $dir = "$env:LOCALAPPDATA\Programs\T-Play"
-          if (-not (Test-Path "$dir\T-Play.exe")) { throw "T-Play.exe not installed in $dir" }
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\T-Play.lnk")) { throw "No Start menu shortcut" }
-          $s = Start-Process "$dir\T-Play.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          $dir = "$env:LOCALAPPDATA\Programs\Pulse"
+          if (-not (Test-Path "$dir\Pulse.exe")) { throw "Pulse.exe not installed in $dir" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Pulse.lnk")) { throw "No Start menu shortcut" }
+          $s = Start-Process "$dir\Pulse.exe" -ArgumentList '--smoke-test' -Wait -PassThru
           if ($s.ExitCode -ne 0) { throw "Installed app could not play (code $($s.ExitCode))" }
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
-          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\T-Play.exe"); $i++) { Start-Sleep 1 }
-          if (Test-Path "$dir\T-Play.exe") { throw "Uninstall left T-Play.exe behind" }
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\Pulse.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\Pulse.exe") { throw "Uninstall left Pulse.exe behind" }
           echo "::notice title=Windows installer::Installed, played and uninstalled cleanly"
+      - name: Check an old T-Play install upgrades to Pulse (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The newest release made before the rename: it has T-Play-Windows-Setup.exe and no Pulse-Windows-Setup.exe.
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=30" | ConvertFrom-Json
+          $old = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets.name -contains 'T-Play-Windows-Setup.exe') -and -not ($_.assets.name -contains 'Pulse-Windows-Setup.exe') } | Select-Object -First 1
+          if (-not $old) { echo "::warning title=Upgrade from T-Play (Windows)::No release made before the rename was found: not checked"; exit 0 }
+          gh release download $old.tag_name --repo $env:GITHUB_REPOSITORY --pattern T-Play-Windows-Setup.exe --dir old --clobber
+          $p = Start-Process .\old\T-Play-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The old T-Play setup failed" }
+          $dir = "$env:LOCALAPPDATA\Programs\T-Play"
+          if (-not (Test-Path "$dir\T-Play.exe")) { throw "The old setup did not install T-Play.exe" }
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }   # the runner's profile may not have the Run key yet
+          Set-ItemProperty $run 'T-Play' "`"$dir\T-Play.exe`" --autoplay"
+          Set-ItemProperty $run 'T-Play (Lobby)' "`"$dir\T-Play.exe`" --zone Lobby --autoplay"
+          Set-ItemProperty $run 'T-Play (Portable)' '"D:\Music\T-Play\T-Play.exe" --autoplay'    # another copy: must stay as it is
+          $startup = [Environment]::GetFolderPath('Startup')
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$startup\T-Play (startup).lnk")
+          $link.TargetPath = "$dir\T-Play.exe"; $link.Save()
+          New-Item -ItemType Directory -Force "$env:APPDATA\T-Play" | Out-Null
+          Set-Content "$env:APPDATA\T-Play\settings.json" '{"outlet_name": "Kept"}'
+          $p = Start-Process .\Pulse-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The Pulse setup failed over the old install" }
+          $props = Get-ItemProperty $run
+          if ($props.'T-Play' -or $props.'T-Play (Lobby)') { throw "A T-Play login entry was left beside the Pulse one" }
+          if ($props.'Pulse' -notlike "*$dir\Pulse.exe*") { throw "No Pulse login entry: $($props.Pulse)" }
+          if ($props.'Pulse (Lobby)' -notlike "*$dir\Pulse.exe*--zone Lobby*") { throw "No Pulse (Lobby) entry: $($props.'Pulse (Lobby)')" }
+          if ($props.'T-Play (Portable)' -notlike '*D:\Music\T-Play\T-Play.exe*') { throw "Another copy's entry was changed" }
+          foreach ($n in 'T-Play (Portable)') { Remove-ItemProperty $run $n }
+          if (-not (Test-Path "$dir\T-Play.exe")) { throw "T-Play.exe is gone: the Startup shortcut would find nothing" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut("$startup\T-Play (startup).lnk").TargetPath
+          if (-not (Test-Path $target)) { throw "The Startup shortcut points at a missing file: $target" }
+          $s = Start-Process $target -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "The old program name did not start the app (code $($s.ExitCode))" }
+          if ((Get-Content "$env:APPDATA\T-Play\settings.json") -notmatch 'Kept') { throw "Settings changed" }
+          if (Test-Path "$env:APPDATA\Pulse\settings.json") { throw "A second settings folder appeared" }
+          $s = Start-Process "$dir\Pulse.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "Pulse.exe could not play" }
+          Remove-Item "$startup\T-Play (startup).lnk"
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          echo "::notice title=Upgrade from T-Play (Windows)::Login entries moved, T-Play.exe still starts the app, settings kept"
       - name: Check automatic update (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 10
@@ -228,15 +294,15 @@ jobs:
         run: |
           $env:TPLAY_HOME = Join-Path $env:RUNNER_TEMP "tplay-home"
           New-Item -ItemType Directory -Force $env:TPLAY_HOME, feed | Out-Null
-          $p = Start-Process .\T-Play-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait -PassThru
+          $p = Start-Process .\Pulse-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "First install failed" }
-          $dir = "$env:LOCALAPPDATA\Programs\T-Play"
+          $dir = "$env:LOCALAPPDATA\Programs\Pulse"
           Set-Content "$dir\OLD_MARKER.txt" "old"
-          Copy-Item T-Play-Windows-Setup.exe feed\
-          $server = Start-Process python -ArgumentList 'packaging/fake_release.py','feed/T-Play-Windows-Setup.exe','8765' -PassThru
+          Copy-Item Pulse-Windows-Setup.exe feed\
+          $server = Start-Process python -ArgumentList 'packaging/fake_release.py','feed/Pulse-Windows-Setup.exe','8765' -PassThru
           Start-Sleep 3
           # WaitForExit waits for this process only (Start-Process -Wait would also wait for the installer it starts).
-          $u = Start-Process "$dir\T-Play.exe" -ArgumentList '--update-now' -PassThru
+          $u = Start-Process "$dir\Pulse.exe" -ArgumentList '--update-now' -PassThru
           $u.WaitForExit()
           if ($u.ExitCode -ne 0) { throw "--update-now exited with $($u.ExitCode)" }
           $log = "$env:TPLAY_HOME\update.log"
@@ -246,7 +312,7 @@ jobs:
           }
           Get-Content $log -Tail 15
           if (-not (Select-String -Path $log -Pattern 'Installation process succeeded' -Quiet)) { throw "The update did not install" }
-          $s = Start-Process "$dir\T-Play.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          $s = Start-Process "$dir\Pulse.exe" -ArgumentList '--smoke-test' -Wait -PassThru
           if ($s.ExitCode -ne 0) { throw "Updated app could not play" }
           Stop-Process -Id $server.Id
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
@@ -256,10 +322,20 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir dmg
-          ditto dist/T-Play.app dmg/T-Play.app
+          ditto dist/Pulse.app dmg/Pulse.app
           ln -s /Applications dmg/Applications
           for try in 1 2 3; do
-            hdiutil create -volname "T-Play" -srcfolder dmg -ov -format UDZO T-Play-macOS.dmg && break
+            hdiutil create -volname "Pulse" -srcfolder dmg -ov -format UDZO Pulse-macOS.dmg && break
+            sleep 10
+          done
+          test -f Pulse-macOS.dmg
+          # Compatibility copy for computers installed before the rename: their updater opens the image and
+          # looks for T-Play.app. It holds the same (Pulse) app under that folder name.
+          mkdir dmg-legacy
+          ditto dist/Pulse.app dmg-legacy/T-Play.app
+          ln -s /Applications dmg-legacy/Applications
+          for try in 1 2 3; do
+            hdiutil create -volname "Pulse" -srcfolder dmg-legacy -ov -format UDZO T-Play-macOS.dmg && break
             sleep 10
           done
           test -f T-Play-macOS.dmg
@@ -272,19 +348,21 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           if [ -z "$APPLE_CERT_P12" ] || [ -z "$APPLE_ID" ]; then echo "No Apple account yet: not notarized."; exit 0; fi
-          xcrun notarytool submit T-Play-macOS.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" --wait
-          xcrun stapler staple T-Play-macOS.dmg
+          for dmg in Pulse-macOS.dmg T-Play-macOS.dmg; do
+            xcrun notarytool submit $dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple $dmg
+          done
           echo "::notice title=macOS notarization::DMG notarized and stapled"
       - name: Check the DMG opens and its app plays
         if: runner.os == 'macOS'
         run: |
-          hdiutil attach T-Play-macOS.dmg -nobrowse -readonly -mountpoint /tmp/tplay-dmg
+          hdiutil attach Pulse-macOS.dmg -nobrowse -readonly -mountpoint /tmp/tplay-dmg
           test -L /tmp/tplay-dmg/Applications
-          /tmp/tplay-dmg/T-Play.app/Contents/MacOS/T-Play --smoke-test
-          echo "Built for: $(lipo -archs /tmp/tplay-dmg/T-Play.app/Contents/MacOS/T-Play)"
+          /tmp/tplay-dmg/Pulse.app/Contents/MacOS/Pulse --smoke-test
+          echo "Built for: $(lipo -archs /tmp/tplay-dmg/Pulse.app/Contents/MacOS/Pulse)"
           hdiutil detach /tmp/tplay-dmg
-          echo "::notice title=macOS DMG::Opens, contains T-Play.app and an Applications shortcut, app plays"
+          echo "::notice title=macOS DMG::Opens, contains Pulse.app and an Applications shortcut, app plays"
       - name: Check automatic update (macOS)
         if: runner.os == 'macOS'
         env:
@@ -293,26 +371,51 @@ jobs:
           TPLAY_NO_RELAUNCH: "1"
         run: |
           export TPLAY_HOME=$(mktemp -d)
-          mkdir -p /tmp/apps feed && ditto dist/T-Play.app /tmp/apps/T-Play.app && touch /tmp/apps/T-Play.app/Contents/OLD_MARKER
-          cp T-Play-macOS.dmg feed/
-          python packaging/fake_release.py feed/T-Play-macOS.dmg 8765 &
+          mkdir -p /tmp/apps feed && ditto dist/Pulse.app /tmp/apps/Pulse.app && touch /tmp/apps/Pulse.app/Contents/OLD_MARKER
+          cp Pulse-macOS.dmg feed/
+          python packaging/fake_release.py feed/Pulse-macOS.dmg 8765 &
           for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8765/release.json && break; sleep 1; done
           curl -sf -o /dev/null -w "::notice title=Feed check (macOS)::release.json answered in %{time_total}s\n" http://127.0.0.1:8765/release.json
-          curl -sf -o /dev/null -w "::notice title=Feed check (macOS)::DMG downloaded by curl in %{time_total}s\n" http://127.0.0.1:8765/T-Play-macOS.dmg
-          out=$(/tmp/apps/T-Play.app/Contents/MacOS/T-Play --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (macOS)::/'; exit 1; }
+          curl -sf -o /dev/null -w "::notice title=Feed check (macOS)::DMG downloaded by curl in %{time_total}s\n" http://127.0.0.1:8765/Pulse-macOS.dmg
+          out=$(/tmp/apps/Pulse.app/Contents/MacOS/Pulse --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (macOS)::/'; exit 1; }
           echo "$out"
           for i in $(seq 1 90); do grep -q -e installed -e failed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
           cat "$TPLAY_HOME/update.log"
           grep -q installed "$TPLAY_HOME/update.log"
-          test ! -e /tmp/apps/T-Play.app/Contents/OLD_MARKER
-          /tmp/apps/T-Play.app/Contents/MacOS/T-Play --smoke-test
-          echo "::notice title=Auto-update (macOS)::Downloaded the release DMG, replaced T-Play.app, new app plays"
+          test ! -e /tmp/apps/Pulse.app/Contents/OLD_MARKER
+          /tmp/apps/Pulse.app/Contents/MacOS/Pulse --smoke-test
+          echo "::notice title=Auto-update (macOS)::Downloaded the release DMG, replaced Pulse.app, new app plays"
+      - name: Check the OLD updater (code from before the rename) installs the compatibility DMG (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          export TPLAY_HOME=$(mktemp -d)
+          mkdir -p /tmp/apps2 && ditto dist/Pulse.app /tmp/apps2/T-Play.app && touch /tmp/apps2/T-Play.app/Contents/OLD_MARKER
+          # The updater code that computers installed before the rename run, with their helper script and checks.
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, "before-rename")
+          from tplay import updater
+          assert updater.asset_name("darwin") == "T-Play-macOS.dmg", updater.asset_name("darwin")
+          updater.install(os.path.abspath("T-Play-macOS.dmg"), "app", executable="/tmp/apps2/T-Play.app/Contents/MacOS/T-Play",
+                          relaunch=False, log_folder=os.environ["TPLAY_HOME"], pid=99999999)
+          PY
+          for i in $(seq 1 90); do grep -q -e installed -e failed -e "could not" -e "not installed" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
+          cat "$TPLAY_HOME/update.log"
+          grep -q installed "$TPLAY_HOME/update.log"
+          test ! -e /tmp/apps2/T-Play.app/Contents/OLD_MARKER
+          /tmp/apps2/T-Play.app/Contents/MacOS/Pulse --smoke-test
+          /tmp/apps2/T-Play.app/Contents/MacOS/T-Play --smoke-test      # the old login entry's program still starts
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          cp packaging/t-play.desktop packaging/install-linux.sh assets/icon.png dist/T-Play/
-          tar -czf T-Play-Linux.tar.gz -C dist T-Play
+          cp packaging/t-play.desktop packaging/install-linux.sh assets/icon.png dist/Pulse/
+          tar -czf Pulse-Linux.tar.gz -C dist Pulse
+          # Compatibility copy for computers installed before the rename: their updater wants the folder T-Play
+          # with the program T-Play in it. Same app; "T-Play" is a link to "Pulse".
+          mkdir -p $RUNNER_TEMP/legacy && cp -r dist/Pulse $RUNNER_TEMP/legacy/T-Play
+          ln -s Pulse $RUNNER_TEMP/legacy/T-Play/T-Play
+          tar -czf T-Play-Linux.tar.gz -C $RUNNER_TEMP/legacy T-Play
       - name: Check automatic update (Linux)
         if: runner.os == 'Linux'
         env:
@@ -321,18 +424,38 @@ jobs:
           TPLAY_NO_RELAUNCH: "1"
         run: |
           export TPLAY_HOME=$(mktemp -d)
-          mkdir -p /tmp/old feed && cp -r dist/T-Play /tmp/old/T-Play && touch /tmp/old/T-Play/OLD_MARKER
-          cp T-Play-Linux.tar.gz feed/
-          python packaging/fake_release.py feed/T-Play-Linux.tar.gz 8765 &
+          mkdir -p /tmp/old feed && cp -r dist/Pulse /tmp/old/Pulse && touch /tmp/old/Pulse/OLD_MARKER
+          cp Pulse-Linux.tar.gz feed/
+          python packaging/fake_release.py feed/Pulse-Linux.tar.gz 8765 &
           sleep 2
-          out=$(/tmp/old/T-Play/T-Play --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (Linux)::/'; exit 1; }
+          out=$(/tmp/old/Pulse/Pulse --update-now 2>&1) || { echo "$out" | tail -n 5 | sed 's/^/::error title=update-now (Linux)::/'; exit 1; }
           echo "$out"
           for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
           cat "$TPLAY_HOME/update.log"
           grep -q installed "$TPLAY_HOME/update.log"
-          test ! -e /tmp/old/T-Play/OLD_MARKER
-          /tmp/old/T-Play/T-Play --smoke-test
-          echo "::notice title=Auto-update (Linux)::Downloaded the release archive, replaced the T-Play folder, new app plays"
+          test ! -e /tmp/old/Pulse/OLD_MARKER
+          /tmp/old/Pulse/Pulse --smoke-test
+          echo "::notice title=Auto-update (Linux)::Downloaded the release archive, replaced the Pulse folder, new app plays"
+
+      - name: Check the OLD updater (code from before the rename) installs the compatibility archive (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          export TPLAY_HOME=$(mktemp -d)
+          mkdir -p /tmp/old2 && cp -r dist/Pulse /tmp/old2/T-Play && ln -s Pulse /tmp/old2/T-Play/T-Play && touch /tmp/old2/T-Play/OLD_MARKER
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, "before-rename")
+          from tplay import updater
+          assert updater.asset_name("linux", "folder") == "T-Play-Linux.tar.gz", updater.asset_name("linux", "folder")
+          updater.install(os.path.abspath("T-Play-Linux.tar.gz"), "folder", executable="/tmp/old2/T-Play/T-Play",
+                          relaunch=False, log_folder=os.environ["TPLAY_HOME"], pid=99999999)
+          PY
+          for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
+          cat "$TPLAY_HOME/update.log"
+          grep -q installed "$TPLAY_HOME/update.log"
+          test ! -e /tmp/old2/T-Play/OLD_MARKER
+          /tmp/old2/T-Play/T-Play --smoke-test      # the old program name still starts the app
+          /tmp/old2/T-Play/Pulse --smoke-test
 
       - name: Package .deb and AppImage (Linux)
         if: runner.os == 'Linux'
@@ -342,9 +465,10 @@ jobs:
           # Debian/Ubuntu package: the app in /opt/t-play, a menu entry, and "t-play" on the command line.
           pkg=$RUNNER_TEMP/deb
           mkdir -p $pkg/DEBIAN $pkg/opt $pkg/usr/bin $pkg/usr/share/applications $pkg/usr/share/icons/hicolor/256x256/apps
-          cp -r dist/T-Play $pkg/opt/t-play
-          ln -s /opt/t-play/T-Play $pkg/usr/bin/t-play
-          sed 's|^Exec=.*|Exec=/opt/t-play/T-Play|' packaging/t-play.desktop > $pkg/usr/share/applications/t-play.desktop
+          cp -r dist/Pulse $pkg/opt/t-play
+          ln -s /opt/t-play/Pulse $pkg/usr/bin/t-play
+          ln -s Pulse $pkg/opt/t-play/T-Play          # menu and login entries made before the rename start /opt/t-play/T-Play
+          sed 's|^Exec=.*|Exec=/opt/t-play/Pulse|' packaging/t-play.desktop > $pkg/usr/share/applications/t-play.desktop
           cp assets/icon.png $pkg/usr/share/icons/hicolor/256x256/apps/t-play.png
           size=$(du -sk $pkg/opt | cut -f1)
           cat > $pkg/DEBIAN/control <<EOF
@@ -358,33 +482,36 @@ jobs:
           Section: sound
           Priority: optional
           Homepage: https://github.com/srayu2100-max/T-Play
-          Description: T-Play music player for hotels and venues
+          Description: Pulse music player for hotels and venues
            Plays music all day, online or offline, with schedules and zones.
            Part of the Talio Enterprise Suite.
           EOF
           sed -i 's/^          //' $pkg/DEBIAN/control
-          dpkg-deb --build --root-owner-group $pkg T-Play-Linux-amd64.deb
+          dpkg-deb --build --root-owner-group $pkg Pulse-Linux-amd64.deb
           # AppImage: one file that runs on most Linux systems, no installing.
           app=$RUNNER_TEMP/AppDir
           mkdir -p $app/usr/bin
-          cp -r dist/T-Play/. $app/usr/bin/
+          cp -r dist/Pulse/. $app/usr/bin/
           cp assets/icon.png $app/t-play.png
           cp packaging/t-play.desktop $app/t-play.desktop
-          printf '#!/bin/sh\nhere="$(dirname "$(readlink -f "$0")")"\nexec "$here/usr/bin/T-Play" "$@"\n' > $app/AppRun
+          printf '#!/bin/sh\nhere="$(dirname "$(readlink -f "$0")")"\nexec "$here/usr/bin/Pulse" "$@"\n' > $app/AppRun
           chmod +x $app/AppRun
           curl -fsSL --retry 3 -o $RUNNER_TEMP/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x $RUNNER_TEMP/appimagetool
-          ARCH=x86_64 $RUNNER_TEMP/appimagetool --appimage-extract-and-run $app T-Play-Linux-x86_64.AppImage
-          ls -l T-Play-Linux-*
+          ARCH=x86_64 $RUNNER_TEMP/appimagetool --appimage-extract-and-run $app Pulse-Linux-x86_64.AppImage
+          # Compatibility copies for computers installed before the rename (their updater looks for these names).
+          cp Pulse-Linux-x86_64.AppImage T-Play-Linux-x86_64.AppImage
+          cp Pulse-Linux-amd64.deb T-Play-Linux-amd64.deb
+          ls -l Pulse-Linux-* T-Play-Linux-*
       - name: Check the .deb installs and plays (Linux)
         if: runner.os == 'Linux'
         run: |
           set -e
-          sudo apt-get install -y ./T-Play-Linux-amd64.deb
-          test -x /opt/t-play/T-Play && test -L /usr/bin/t-play && test -f /usr/share/applications/t-play.desktop
+          sudo apt-get install -y ./Pulse-Linux-amd64.deb
+          test -x /opt/t-play/Pulse && test -x /opt/t-play/T-Play && test -L /usr/bin/t-play && test -f /usr/share/applications/t-play.desktop
           QT_QPA_PLATFORM=offscreen t-play --smoke-test
           sudo apt-get remove -y t-play
-          test ! -e /opt/t-play/T-Play
+          test ! -e /opt/t-play/Pulse
           echo "::notice title=.deb (Linux)::Installs to /opt/t-play, plays, removes cleanly"
       - name: Check the AppImage plays and updates itself (Linux)
         if: runner.os == 'Linux'
@@ -397,29 +524,31 @@ jobs:
         run: |
           set -e
           mkdir -p /tmp/img feed2
-          cp T-Play-Linux-x86_64.AppImage /tmp/img/T-Play.AppImage
-          printf 'OLD' >> /tmp/img/T-Play.AppImage          # still runs; lets us see it was replaced
-          old=$(sha256sum /tmp/img/T-Play.AppImage | cut -c1-64)
-          /tmp/img/T-Play.AppImage --smoke-test
+          cp Pulse-Linux-x86_64.AppImage /tmp/img/Pulse.AppImage
+          printf 'OLD' >> /tmp/img/Pulse.AppImage          # still runs; lets us see it was replaced
+          old=$(sha256sum /tmp/img/Pulse.AppImage | cut -c1-64)
+          /tmp/img/Pulse.AppImage --smoke-test
           export TPLAY_HOME=$(mktemp -d)
-          cp T-Play-Linux-x86_64.AppImage feed2/
-          python packaging/fake_release.py feed2/T-Play-Linux-x86_64.AppImage 8766 &
+          cp Pulse-Linux-x86_64.AppImage feed2/
+          python packaging/fake_release.py feed2/Pulse-Linux-x86_64.AppImage 8766 &
           sleep 2
-          /tmp/img/T-Play.AppImage --update-now
+          /tmp/img/Pulse.AppImage --update-now
           for i in $(seq 1 90); do grep -q -e installed -e "could not" "$TPLAY_HOME/update.log" 2>/dev/null && break; sleep 1; done
           cat "$TPLAY_HOME/update.log"
           grep -q installed "$TPLAY_HOME/update.log"
-          test "$(sha256sum /tmp/img/T-Play.AppImage | cut -c1-64)" != "$old"
-          /tmp/img/T-Play.AppImage --smoke-test
+          test "$(sha256sum /tmp/img/Pulse.AppImage | cut -c1-64)" != "$old"
+          /tmp/img/Pulse.AppImage --smoke-test
           echo "::notice title=AppImage (Linux)::Runs, downloads the new AppImage, replaces itself, new one plays"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: T-Play-${{ runner.os }}
-          path: T-Play-*.*
+          name: Pulse-${{ runner.os }}
+          path: |
+            Pulse-*.*
+            T-Play-*.*
 
   screenshots:
-    # A picture of every screen on each system, to check T-Play looks the same everywhere.
+    # A picture of every screen on each system, to check Pulse looks the same everywhere.
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     timeout-minutes: 15
@@ -466,7 +595,7 @@ jobs:
           git init -q
           git checkout -q -b ui-screenshots
           git add .
-          git -c user.name="T-Play build" -c user.email="build@t-play.invalid" commit -q -m "Screenshots of ${GITHUB_SHA}"
+          git -c user.name="Pulse build" -c user.email="build@t-play.invalid" commit -q -m "Screenshots of ${GITHUB_SHA}"
           git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ui-screenshots
 
   release:
@@ -481,5 +610,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v3
         with:
-          files: T-Play-*.*
+          files: |
+            Pulse-*.*
+            T-Play-*.*
           fail_on_unmatched_files: true

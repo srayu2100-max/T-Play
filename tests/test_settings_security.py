@@ -115,7 +115,7 @@ def test_secrets_are_readable_by_the_owner_only(tmp_path):
         assert mode(os.path.join(folder, "stream-backup")) == 0o700
         for path in (s.path, s.spare, copy, os.path.join(folder, "stream-backup", "key")):
             assert mode(path) == 0o600, path
-        # Files an older T-Play left readable are fixed when the settings open.
+        # Files an older Pulse left readable are fixed when the settings open.
         os.chmod(s.path, 0o644)
         os.chmod(copy, 0o644)
         os.chmod(folder, 0o755)

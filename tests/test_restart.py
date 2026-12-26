@@ -1,4 +1,4 @@
-"""Talio's "restart" command: T-Play closes cleanly and starts itself again as a new process.
+"""Talio's "restart" command: Pulse closes cleanly and starts itself again as a new process.
 The new process is never really started here (zones.relaunch is replaced), and nothing uses a port or a shell."""
 
 import datetime as dt

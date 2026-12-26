@@ -26,7 +26,7 @@ def test_each_zone_has_its_own_login_entry(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     home = str(tmp_path)
     assert autostart.command("Spa")[-3:] == ["--zone", "Spa", "--autoplay"]
-    assert autostart.entry_name("Spa") == "T-Play (Spa)" and autostart.entry_name() == "T-Play"
+    assert autostart.entry_name("Spa") == "Pulse (Spa)" and autostart.entry_name() == "Pulse"
     for platform in ("darwin", "linux"):
         autostart.enable(platform, home, zone="Spa")
         autostart.enable(platform, home)

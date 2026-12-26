@@ -1,8 +1,8 @@
-"""Save a picture of every T-Play screen, with sample songs, into a folder.
+"""Save a picture of every Pulse screen, with sample songs, into a folder.
 
     python tools/screenshots.py shots/
 
-Used by the build to check that T-Play looks the same on Windows, macOS and Linux.
+Used by the build to check that Pulse looks the same on Windows, macOS and Linux.
 """
 import os
 import sys

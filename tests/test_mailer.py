@@ -67,10 +67,10 @@ def values(port, **changes):
 
 
 def test_alert_email_is_sent(server):
-    mailer.send(values(server), "T-Play: Spa needs attention", "Spa is not connected.")
+    mailer.send(values(server), "Pulse: Spa needs attention", "Spa is not connected.")
     assert len(FakeSMTP.received) == 1
     mail = FakeSMTP.received[0]
-    assert "Subject: T-Play: Spa needs attention" in mail and "Spa is not connected." in mail
+    assert "Subject: Pulse: Spa needs attention" in mail and "Spa is not connected." in mail
     assert "owner@example.com, manager@example.com" in mail
 
 
@@ -94,7 +94,7 @@ def test_ready_and_recipients():
 
 def test_talio_sends_from_its_own_address(server):
     mailer.send(values(server, smtp_user="api_token", smtp_from="noreply@talioenterprisesuite.cloud"), "x", "y")
-    assert "From: T-Play <noreply@talioenterprisesuite.cloud>" in FakeSMTP.received[0]
+    assert "From: Pulse <noreply@talioenterprisesuite.cloud>" in FakeSMTP.received[0]
     assert mailer.PROVIDERS["talio"][1:6] == ("smtp.mx.cloudflare.net", 465, "ssl", "api_token",
                                               "noreply@talioenterprisesuite.cloud")
 

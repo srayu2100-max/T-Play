@@ -1,4 +1,4 @@
-"""Zone control between T-Play computers: the small web service, announcements and the controller page."""
+"""Zone control between Pulse computers: the small web service, announcements and the controller page."""
 
 import socket
 import threading
@@ -426,7 +426,7 @@ def test_phone_remote_with_staff_and_manager_pins(qapp, tmp_path):
         address = "127.0.0.1:%d" % win.control.port
         assert win.remote_link().endswith(":%d/" % win.control.port)
         code, page = in_background(lambda: remote_call(address, "", "/"))
-        assert code == 200 and "T-Play remote" in page
+        assert code == 200 and "Pulse remote" in page
         code, status = in_background(lambda: remote_call(address, "1111", "/remote/status"))
         assert code == 200 and status["role"] == "staff" and "playlists" not in status and status["max_volume"] == 70
         code, status = in_background(lambda: remote_call(address, "1111", "/remote/command", {"action": "play"}))

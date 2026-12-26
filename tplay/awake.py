@@ -1,9 +1,9 @@
-"""Keep the music computer awake while T-Play plays (owner, 8 Dec 2026: "the internet sleep issue").
+"""Keep the music computer awake while Pulse plays (owner, 8 Dec 2026: "the internet sleep issue").
 
 A computer that goes to sleep stops the music and drops the internet, and a laptop's power plan often does that after
-15-30 minutes without a key press. While T-Play plays, it asks the system not to sleep (the screen may still turn off):
+15-30 minutes without a key press. While Pulse plays, it asks the system not to sleep (the screen may still turn off):
   Windows   SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED)
-  macOS     caffeinate -i -w <T-Play's process>   (ends by itself when T-Play ends)
+  macOS     caffeinate -i -w <Pulse's process>   (ends by itself when Pulse ends)
   Linux     systemd-inhibit --what=idle:sleep     (where systemd is there)
 When the music stops, the computer may sleep again as usual.
 
@@ -74,13 +74,13 @@ class KeepAwake:
                 if self.platform == "darwin":
                     command = ["caffeinate"] + (["-d"] if display else []) + ["-i", "-w", str(os.getpid())]
                 elif shutil.which("systemd-inhibit"):
-                    # The block must end with T-Play, even if T-Play crashes or is killed: the held command
-                    # ends when T-Play's process (our pid) is gone, and then the inhibitor ends with it.
+                    # The block must end with Pulse, even if Pulse crashes or is killed: the held command
+                    # ends when Pulse's process (our pid) is gone, and then the inhibitor ends with it.
                     if shutil.which("tail"):
                         holder = ["tail", "--pid=%d" % os.getpid(), "-f", "/dev/null"]
                     else:
                         holder = ["sh", "-c", "while kill -0 %d 2>/dev/null; do sleep 30; done" % os.getpid()]
-                    command = ["systemd-inhibit", "--what=idle:sleep", "--who=T-Play", "--why=Playing music",
+                    command = ["systemd-inhibit", "--what=idle:sleep", "--who=Pulse", "--why=Playing music",
                                "--mode=block"] + holder
                 if command:
                     self.process = self.runner(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

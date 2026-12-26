@@ -1,4 +1,4 @@
-"""Start T-Play:  python -m tplay  [--autoplay] [--background] [--smoke-test [FILE_OR_LINK]]"""
+"""Start Pulse:  python -m tplay  [--autoplay] [--background] [--smoke-test [FILE_OR_LINK]]"""
 
 import argparse
 import os
@@ -61,7 +61,7 @@ def single_instance(config_dir):
     from .zones import foreign_socket, socket_name
     name = socket_name(config_dir)
     if foreign_socket(name):
-        # A socket made by another user of this computer is not "T-Play already running": take its place.
+        # A socket made by another user of this computer is not "Pulse already running": take its place.
         try:
             os.remove(name)
         except OSError:
@@ -73,7 +73,7 @@ def single_instance(config_dir):
         from .zones import send
         send(config_dir, "show")
         return None
-    QtNetwork.QLocalServer.removeServer(name)  # left behind if T-Play crashed
+    QtNetwork.QLocalServer.removeServer(name)  # left behind if Pulse crashed
     server = QtNetwork.QLocalServer()
     server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)     # this user only
     if not server.listen(name):
@@ -90,9 +90,9 @@ def update_command(install):
     try:
         update = updater.check()
         if update is None:
-            print("T-Play %s is the newest version." % updater.current_version())
+            print("Pulse %s is the newest version." % updater.current_version())
             return 1
-        print("T-Play %s is available: %s" % (update.version, update.url))
+        print("Pulse %s is available: %s" % (update.version, update.url))
         if not install:
             return 0
         kind = updater.install_kind()
@@ -113,8 +113,8 @@ def update_command(install):
 
 def end_emergency_command(stop_first=False, base=None, out=print):
     """--end-emergency: the last way out of an emergency message nobody can end (forgotten PIN, Talio not reachable).
-    Only someone signed in to this computer can run it. It refuses while T-Play is running, unless --stop-first is given:
-    then each running T-Play ends its alerts as End here (logged, reported as ended_here) and closes."""
+    Only someone signed in to this computer can run it. It refuses while Pulse is running, unless --stop-first is given:
+    then each running Pulse ends its alerts as End here (logged, reported as ended_here) and closes."""
     import time
 
     from PySide6 import QtCore
@@ -126,8 +126,8 @@ def end_emergency_command(stop_first=False, base=None, out=print):
     base = base or zones.base_dir()
     running = zones.running_zones(base)
     if running and not stop_first:
-        out("T-Play is running on this computer (%s). Nothing was changed.\n"
-            "Run this again with --stop-first to end the emergency message and close T-Play, or close T-Play yourself first "
+        out("Pulse is running on this computer (%s). Nothing was changed.\n"
+            "Run this again with --stop-first to end the emergency message and close Pulse, or close Pulse yourself first "
             "(Task Manager on Windows, Activity Monitor on macOS, kill on Linux)."
             % ", ".join(z or "main window" for z in running))
         return 2
@@ -137,15 +137,15 @@ def end_emergency_command(stop_first=False, base=None, out=print):
     while running and time.time() < end and zones.running_zones(base):
         time.sleep(0.5)
     if running and zones.running_zones(base):
-        out("T-Play did not close within 20 seconds. Close it yourself, then run this again. Nothing else was changed.")
+        out("Pulse did not close within 20 seconds. Close it yourself, then run this again. Nothing else was changed.")
         return 2
     ended = em.end_local_state(base)
-    out("Emergency state ended on this computer%s. Start T-Play again." % (": " + ", ".join(ended) if ended else " (nothing was active)"))
+    out("Emergency state ended on this computer%s. Start Pulse again." % (": " + ", ".join(ended) if ended else " (nothing was active)"))
     return 0
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="tplay", description="T-Play music player")
+    parser = argparse.ArgumentParser(prog="tplay", description="Pulse music player")
     parser.add_argument("--autoplay", action="store_true", help="start playing the saved queue at once")
     parser.add_argument("--background", action="store_true",
                         help="start without opening the window (use the tray icon to show it)")
@@ -158,9 +158,9 @@ def main(argv=None):
     parser.add_argument("--zone", default="", metavar="NAME",
                         help="run the window for one zone, with its own queue, schedule, volume and sound output")
     parser.add_argument("--end-emergency", action="store_true",
-                        help="last resort: end an emergency message that nobody can end, then exit (refuses while T-Play runs)")
+                        help="last resort: end an emergency message that nobody can end, then exit (refuses while Pulse runs)")
     parser.add_argument("--stop-first", action="store_true",
-                        help="with --end-emergency: end the message in each running T-Play and close it first")
+                        help="with --end-emergency: end the message in each running Pulse and close it first")
     parser.add_argument("--after-pid", type=int, default=0, metavar="PID", help=argparse.SUPPRESS)   # a restart: wait for the old copy
     parser.add_argument("--smoke-test", nargs="?", const="", default=None, metavar="FILE_OR_LINK",
                         help="check that playback works (optionally of a file or stream link), then exit")
@@ -204,12 +204,12 @@ def main(argv=None):
     from . import __version__, applog
     applog.start(zones.zone_dir(zone))
     settings = Settings(zones.zone_dir(zone))
-    applog.write("T-Play %s started%s%s%s; settings in %s: %s" % (
+    applog.write("Pulse %s started%s%s%s; settings in %s: %s" % (
         __version__, " for zone " + zone if zone else "", " (at login)" if args.autoplay else "",
         " in the background" if args.background else "", settings.directory, settings.load_result))
     server = single_instance(settings.directory)
     if server is None:
-        return 0  # This zone's T-Play is already running; its window has been brought to the front.
+        return 0  # This zone's Pulse is already running; its window has been brought to the front.
     if zone:
         settings["zone_name"] = zone
         if not settings["setup_done"]:
@@ -249,7 +249,7 @@ def main(argv=None):
     QtCore.QTimer.singleShot(800, window.first_setup)     # business setup, the first time only
 
     if sys.platform == "darwin":
-        # Clicking T-Play in the Dock while it plays from the menu bar shows the window again.
+        # Clicking Pulse in the Dock while it plays from the menu bar shows the window again.
         def on_state(state):
             from PySide6.QtCore import Qt
             if state == Qt.ApplicationActive and window.isHidden() and not window.quitting:

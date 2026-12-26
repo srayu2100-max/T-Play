@@ -1,9 +1,9 @@
-"""Automatic updates from T-Play's GitHub Releases.
+"""Automatic updates from Pulse's GitHub Releases.
 
 check()    asks GitHub for the newest published release and returns an Update when it is
            newer than this copy and has a download for this system.
 download() fetches that file and checks it against the SHA-256 fingerprint GitHub publishes.
-install()  starts a small helper that waits for T-Play to quit, puts the new version in
+install()  starts a small helper that waits for Pulse to quit, puts the new version in
            place, and starts it again with --autoplay so the music resumes.
 
 Testing hooks (environment): TPLAY_UPDATE_API points at another release feed,
@@ -41,7 +41,7 @@ RELEASE_PATH = "/%s/releases/download/" % REPO   # where this project's release 
 class Update:
     version: str        # "0.3.3"
     url: str            # download link of the file for this system
-    name: str           # file name, e.g. T-Play-macOS.dmg
+    name: str           # file name, e.g. Pulse-macOS.dmg (T-Play-macOS.dmg on releases made before the rename)
     size: int
     digest: str         # "sha256:<hex>" or ""
     page: str           # release page, for people to read
@@ -72,20 +72,40 @@ def parse_version(text):
     return tuple(numbers)
 
 
-LINUX_ASSETS = {"appimage": "T-Play-Linux-x86_64.AppImage", "deb": "T-Play-Linux-amd64.deb",
-                "folder": "T-Play-Linux.tar.gz"}
+LINUX_ASSETS = {"appimage": "Pulse-Linux-x86_64.AppImage", "deb": "Pulse-Linux-amd64.deb",
+                "folder": "Pulse-Linux.tar.gz"}
+# Releases before the rename to Pulse (and the copies the build still adds under the old names so that computers
+# installed before the rename can update): checked after the Pulse names.
+LEGACY_LINUX_ASSETS = {"appimage": "T-Play-Linux-x86_64.AppImage", "deb": "T-Play-Linux-amd64.deb",
+                       "folder": "T-Play-Linux.tar.gz"}
+LEGACY_WINDOWS_ASSET = "T-Play-Windows-Setup.exe"
+LEGACY_MAC_ASSET = "T-Play-macOS.dmg"
+# Unchanged on purpose: the Debian package and its folder keep the old names, so an update replaces the package.
 DEB_FOLDER = "/opt/t-play"
 DEB_RECORD = "/var/lib/dpkg/info/t-play.list"
 
 
 def asset_name(platform=None, kind=None):
-    """The release file this copy updates from (on Linux it depends on how T-Play was installed)."""
+    """The release file this copy updates from (on Linux it depends on how Pulse was installed)."""
     platform = platform or sys.platform
     if platform.startswith("win"):
-        return "T-Play-Windows-Setup.exe"
+        return "Pulse-Windows-Setup.exe"
     if platform == "darwin":
-        return "T-Play-macOS.dmg"
+        return "Pulse-macOS.dmg"
     return LINUX_ASSETS.get(kind, LINUX_ASSETS["folder"])
+
+
+def asset_names(platform=None, kind=None):
+    """Every release file name this copy accepts, the one to prefer first: the Pulse name, then the T-Play name
+    that releases made before the rename (and the copies kept for older computers) carry."""
+    platform = platform or sys.platform
+    if platform.startswith("win"):
+        legacy = LEGACY_WINDOWS_ASSET
+    elif platform == "darwin":
+        legacy = LEGACY_MAC_ASSET
+    else:
+        legacy = LEGACY_LINUX_ASSETS.get(kind, LEGACY_LINUX_ASSETS["folder"])
+    return [asset_name(platform, kind), legacy]
 
 
 def installs_silently(kind):
@@ -116,7 +136,8 @@ def install_kind(executable=None, platform=None, frozen=None):
 
 
 def app_bundle(executable):
-    """/Applications/T-Play.app for /Applications/T-Play.app/Contents/MacOS/T-Play, else None."""
+    """/Applications/Pulse.app for /Applications/Pulse.app/Contents/MacOS/Pulse (or T-Play.app for a copy installed
+    before the rename), else None."""
     path = os.path.abspath(executable)
     for _ in range(3):
         path = os.path.dirname(path)
@@ -157,12 +178,13 @@ def check(release=None, platform=None, kind=None):
     tag = str(release.get("tag_name", ""))
     if not parse_version(tag) or parse_version(tag) <= parse_version(current_version()):
         return None
-    wanted = asset_name(platform, kind)
-    for asset in release.get("assets") or []:
-        if isinstance(asset, dict) and asset.get("name") == wanted and asset.get("browser_download_url"):
-            return Update(".".join(str(n) for n in parse_version(tag)), asset["browser_download_url"], wanted,
-                          int(asset.get("size") or 0), str(asset.get("digest") or ""),
-                          str(release.get("html_url") or RELEASES_PAGE))
+    assets = [a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("browser_download_url")]
+    for wanted in asset_names(platform, kind):             # the Pulse name first, then the old T-Play name
+        for asset in assets:
+            if asset.get("name") == wanted:
+                return Update(".".join(str(n) for n in parse_version(tag)), asset["browser_download_url"], wanted,
+                              int(asset.get("size") or 0), str(asset.get("digest") or ""),
+                              str(release.get("html_url") or RELEASES_PAGE))
     return None
 
 
@@ -177,11 +199,11 @@ def verification(update):
         parts = urlparse(update.url)
         if not (parts.scheme == "https" and parts.hostname == "github.com" and parts.path.startswith(RELEASE_PATH)
                 and update.size > 0):
-            raise ValueError("This update has no SHA-256 fingerprint and does not come from T-Play's release "
+            raise ValueError("This update has no SHA-256 fingerprint and does not come from Pulse's release "
                              "address, so it was not installed. Download it from %s" % RELEASES_PAGE)
         mode = "size"
     if update.size > MAX_UPDATE_BYTES:
-        raise ValueError("The update file is bigger than any T-Play update, so it was not installed.")
+        raise ValueError("The update file is bigger than any Pulse update, so it was not installed.")
     return mode
 
 
@@ -303,13 +325,18 @@ def _download_once(update, part, progress, timeout):
 # ---- installing ---------------------------------------------------------------
 
 MAC_HELPER = r'''#!/bin/sh
-# Replace the T-Play app with the one in the downloaded disk image, then start it again.
+# Replace the Pulse app with the one in the downloaded disk image, then start it again.
 pid="$1"; dmg="$2"; target="$3"; relaunch="$4"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
 mnt=$(mktemp -d /tmp/t-play-update.XXXXXX)
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" || { echo "could not open the disk image"; exit 1; }
 rm -rf "$target.new"
-if ! ditto "$mnt/T-Play.app" "$target.new"; then hdiutil detach "$mnt" -quiet; echo "copy failed"; exit 1; fi
+# The disk image holds Pulse.app (a release made before the rename holds T-Play.app). The app keeps the folder
+# name and place it already has on this computer.
+src=""
+for name in Pulse.app T-Play.app; do [ -d "$mnt/$name" ] && { src="$mnt/$name"; break; }; done
+[ -n "$src" ] || { hdiutil detach "$mnt" -quiet; echo "the disk image has no app"; exit 1; }
+if ! ditto "$src" "$target.new"; then hdiutil detach "$mnt" -quiet; echo "copy failed"; exit 1; fi
 hdiutil detach "$mnt" -quiet
 # Gatekeeper's quarantine mark is left alone. A copy that was signed must be replaced by a signed one that macOS
 # accepts: the new app has to pass the same checks the running one passes.
@@ -334,21 +361,28 @@ exit 0
 '''
 
 LINUX_HELPER = r'''#!/bin/sh
-# Replace the T-Play folder with the one in the downloaded archive, then start it again.
+# Replace the Pulse folder with the one in the downloaded archive, then start it again.
 pid="$1"; archive="$2"; target="$3"; relaunch="$4"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
 rm -rf "$target.new"; mkdir -p "$target.new"
 tar -xzf "$archive" -C "$target.new" || { echo "could not open the archive"; exit 1; }
-[ -x "$target.new/T-Play/T-Play" ] || { echo "the archive has no T-Play app"; exit 1; }
+# The archive holds the folder Pulse (with the program Pulse). The folder T-Play with the program T-Play is the
+# older layout; both are accepted.
+top=""
+for name in Pulse T-Play; do [ -x "$target.new/$name/$name" ] || [ -x "$target.new/$name/Pulse" ] && { top="$name"; break; }; done
+[ -n "$top" ] || { echo "the archive has no Pulse app"; exit 1; }
 rm -rf "$target.old"
-if mv "$target" "$target.old" && mv "$target.new/T-Play" "$target"; then
+if mv "$target" "$target.old" && mv "$target.new/$top" "$target"; then
   rm -rf "$target.old" "$target.new"
   echo "installed"
 else
   [ -d "$target.old" ] && [ ! -d "$target" ] && mv "$target.old" "$target"
   echo "could not replace the folder"; exit 1
 fi
-[ "$relaunch" = "1" ] && nohup "$target/T-Play" --autoplay >/dev/null 2>&1 &
+# Menu entries and login entries made before the rename start ".../T-Play": keep that name working.
+if [ -x "$target/Pulse" ] && [ ! -e "$target/T-Play" ]; then ln -s Pulse "$target/T-Play"; fi
+program="$target/Pulse"; [ -x "$program" ] || program="$target/T-Play"
+[ "$relaunch" = "1" ] && nohup "$program" --autoplay >/dev/null 2>&1 &
 exit 0
 '''
 
@@ -365,7 +399,7 @@ exit 0
 '''
 
 DEB_HELPER = r'''#!/bin/sh
-# Install the downloaded package (asks for the computer's password), then start T-Play again.
+# Install the downloaded package (asks for the computer's password), then start Pulse again.
 pid="$1"; package="$2"; target="$3"; relaunch="$4"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
 chmod 644 "$package"
@@ -374,7 +408,10 @@ if pkexec apt-get install -y "$package"; then
 else
   echo "could not install the package"
 fi
-[ "$relaunch" = "1" ] && nohup "$target/T-Play" --autoplay >/dev/null 2>&1 &
+# The package keeps its folder /opt/t-play. Its program is Pulse (T-Play before the rename: a link of that name
+# is in the new package, so menu and login entries made earlier still start it).
+program="$target/Pulse"; [ -x "$program" ] || program="$target/T-Play"
+[ "$relaunch" = "1" ] && nohup "$program" --autoplay >/dev/null 2>&1 &
 exit 0
 '''
 
@@ -401,7 +438,7 @@ def publisher(subject):
 
 
 def check_windows_signature(installer, current_exe, run=subprocess.run):
-    """Policy: when the T-Play running now is signed, the installer must be validly signed by the same publisher name
+    """Policy: when the Pulse running now is signed, the installer must be validly signed by the same publisher name
     (CN, or O), else it is refused. When this copy is not signed there is nothing to compare with: the installer is
     allowed (it still needs its SHA-256 fingerprint). Raises ValueError, saying how to install by hand."""
     try:
@@ -412,12 +449,12 @@ def check_windows_signature(installer, current_exe, run=subprocess.run):
         return
     new_status, new_signer = windows_signer(installer, run)
     if new_status != "Valid" or not publisher(signer) or publisher(new_signer) != publisher(signer):
-        raise ValueError("The update's signature is not from the same publisher as this T-Play (%s): not installed. "
+        raise ValueError("The update's signature is not from the same publisher as this Pulse (%s): not installed. "
                          "Download the setup from %s and run it by hand." % (new_status or "no signature",
                                                                            RELEASES_PAGE))
 
 
-APP_ID = "{8C5E2F4A-6B1D-4C3E-9A7F-2D4B6E8F1A3C}"     # AppId in packaging/windows/T-Play.iss
+APP_ID = "{8C5E2F4A-6B1D-4C3E-9A7F-2D4B6E8F1A3C}"     # AppId in packaging/windows/Pulse.iss
 
 
 class NeedsAdministrator(ValueError):
@@ -425,7 +462,7 @@ class NeedsAdministrator(ValueError):
 
 
 def _registry_location(hive, wow=0):
-    """InstallLocation of T-Play's uninstall entry in a registry hive ("HKCU" or "HKLM"), or None."""
+    """InstallLocation of Pulse's uninstall entry in a registry hive ("HKCU" or "HKLM"), or None."""
     import winreg
     root = winreg.HKEY_CURRENT_USER if hive == "HKCU" else winreg.HKEY_LOCAL_MACHINE
     try:
@@ -478,13 +515,13 @@ def windows_install_scope(executable, registry=None, can_write=None, is_admin=No
         except Exception:
             is_admin = False
     if not is_admin:
-        raise NeedsAdministrator("This copy of T-Play is installed for every user of this computer: an administrator "
+        raise NeedsAdministrator("This copy of Pulse is installed for every user of this computer: an administrator "
                                  "must update it (or run the new setup as administrator).")
     return "/ALLUSERS"
 
 
 def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pid=None):
-    """Start installing the downloaded file. The caller must then quit T-Play promptly.
+    """Start installing the downloaded file. The caller must then quit Pulse promptly.
     Returns the log file the helper writes to."""
     kind = kind or install_kind()
     executable = os.path.abspath(executable or sys.executable)
@@ -506,7 +543,7 @@ def install(path, kind=None, executable=None, relaunch=True, log_folder=None, pi
     elif kind == "deb":
         script, target = DEB_HELPER, os.path.dirname(executable)
     else:
-        raise ValueError("This copy of T-Play cannot update itself. Download the new version from %s"
+        raise ValueError("This copy of Pulse cannot update itself. Download the new version from %s"
                          % RELEASES_PAGE)
     helper = os.path.join(tempfile.mkdtemp(prefix="t-play-update-"), "update.sh")
     with open(helper, "w") as f:

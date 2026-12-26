@@ -1,10 +1,10 @@
 """Offline backup for live streams (owner, 8 Dec 2026).
 
-While a live stream plays, T-Play records it in pieces of SEGMENT_S seconds and keeps the last 700 minutes by
+While a live stream plays, Pulse records it in pieces of SEGMENT_S seconds and keeps the last 700 minutes by
 default. When the internet drops, the zone plays the recording instead of going silent, and goes back to the
 live stream as soon as it answers again.
 
-The pieces are locked to T-Play on this computer: each is encrypted with a key made from a secret kept in T-Play's
+The pieces are locked to Pulse on this computer: each is encrypted with a key made from a secret kept in Pulse's
 own folder and this computer's identity, and is checked before it plays. A copy taken to another computer, or
 opened in another player, does not play. This stops ordinary copying; it is not unbreakable for someone with full
 control of this computer and the know-how.
@@ -105,6 +105,7 @@ def computer_key(folder):
             f.write(secret)
     else:
         harden_file(path)
+    # "T-Play backup" is part of the key: it stays as it was, or every recording made before the rename would stop playing.
     return hashlib.blake2b(secret + _machine_id(), digest_size=32, person=b"T-Play backup").digest()
 
 
@@ -451,10 +452,10 @@ def extension_for(mime):
 # ---- delay mode: the stream played a few minutes behind, from the recording ---------------------------------------
 
 class DelayServer:
-    """Serves a recorded stream back to T-Play's own player as one continuous stream, a few minutes behind live
+    """Serves a recorded stream back to Pulse's own player as one continuous stream, a few minutes behind live
     (owner, 8 Dec 2026: "streaming not stable, and internet not stable"). The player then never waits on the
     internet: short drops are covered by the minutes already recorded, and a long one carries on through the
-    older recording until new minutes arrive. Only this computer, only T-Play: 127.0.0.1 and a random key."""
+    older recording until new minutes arrive. Only this computer, only Pulse: 127.0.0.1 and a random key."""
 
     LEAD_S = 8          # seconds of sound sent ahead of real time, like an internet radio's buffer
 

@@ -446,7 +446,7 @@ def _ffmpeg():
 
 @pytest.mark.parametrize("protocol,muxer", [("udp", "mpegts"), ("rtp", "rtp_mpegts")])
 def test_real_player_receives_udp_and_rtp(app, protocol, muxer):
-    """A sender streams a tone to this computer; T-Play plays it from a VLC-style link."""
+    """A sender streams a tone to this computer; Pulse plays it from a VLC-style link."""
     import socket
     import subprocess
 
@@ -514,7 +514,7 @@ def test_network_stream_window_builds_links(app):
 def test_update_notice_when_this_copy_cannot_update_itself(window, monkeypatch):
     from tplay import updater
     monkeypatch.setattr(updater, "install_kind", lambda *a, **k: None)
-    update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Linux.tar.gz", 1, "", "https://github.com/x")
+    update = updater.Update("9.9.9", "https://github.com/x", "Pulse-Linux.tar.gz", 1, "", "https://github.com/x")
     window.on_update_found(update, "", False)
     assert not window.update_bar.isHidden() and "9.9.9 is available" in window.update_text.text()
     assert window.update_action.text() == "Download"
@@ -528,13 +528,13 @@ def test_automatic_update_downloads_installs_and_restarts(window, monkeypatch, t
     monkeypatch.setattr(updater, "install", lambda path, **k: calls.append((path, k.get("relaunch"))))
     monkeypatch.setattr(window, "quit", lambda: calls.append("quit"))
     window.play_index(0)
-    update = updater.Update("9.9.9", "https://github.com/x", "T-Play-Linux.tar.gz", 1, "", "https://github.com/x")
+    update = updater.Update("9.9.9", "https://github.com/x", "Pulse-Linux.tar.gz", 1, "", "https://github.com/x")
     window.on_update_found(update, "", False)            # auto_update is on by default
     for _ in range(200):
         QtWidgets.QApplication.processEvents()
         if "quit" in calls:
             break
-    assert calls == [(str(tmp_path / "T-Play-Linux.tar.gz"), True), "quit"]
+    assert calls == [(str(tmp_path / "Pulse-Linux.tar.gz"), True), "quit"]
     assert Settings(window.settings.directory)["queue"][0]["title"] == "a"   # queue saved for the restart
 
 
@@ -575,7 +575,7 @@ def test_zone_window_shows_its_name(app, tmp_path):
     settings["zone_name"] = "Spa"
     win = MainWindow(settings, FakePlayer())
     try:
-        assert win.windowTitle() == "T-Play — Spa"
+        assert win.windowTitle() == "Pulse — Spa"
     finally:
         win.timer.stop()
         win.quitting = True
@@ -583,7 +583,7 @@ def test_zone_window_shows_its_name(app, tmp_path):
 
 
 def test_running_copies_answer_show_and_quit_messages(tmp_path):
-    """Another T-Play process (as a zone would be) receives "quit" and closes, like during an update."""
+    """Another Pulse process (as a zone would be) receives "quit" and closes, like during an update."""
     import subprocess
     import sys
     import time
@@ -631,7 +631,7 @@ def test_the_update_download_shows_its_progress(window, monkeypatch, tmp_path):
     from tplay import updater
     w = window
     size = 48 * 1024 * 1024
-    upd = updater.Update("9.9.9", "https://github.com/x", "T-Play-Windows-Setup.exe", size, "", "https://github.com/x")
+    upd = updater.Update("9.9.9", "https://github.com/x", "Pulse-Windows-Setup.exe", size, "", "https://github.com/x")
     go = threading.Event()
 
     def slow_download(update, folder, progress=None, **_k):
@@ -667,7 +667,7 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
     from tplay import autostart
     startup = tmp_path / "Startup"
     startup.mkdir()
-    (startup / "T-Play.exe").write_bytes(b"MZ")
+    (startup / "Pulse.exe").write_bytes(b"MZ")
     monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     from tplay import zones
@@ -678,7 +678,7 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
     monkeypatch.setattr(QtWidgets.QMessageBox, "question",
                         staticmethod(lambda *a, **k: asked.append(a[2]) or QtWidgets.QMessageBox.No))
     assert window.offer_startup_copy_cleanup() is False                    # "No": nothing is touched
-    assert (startup / "T-Play.exe").exists() and not enabled and "Failed to load Python DLL" in asked[0]
+    assert (startup / "Pulse.exe").exists() and not enabled and "Failed to load Python DLL" in asked[0]
     assert (tmp_path / "base" / "startup-copy-declined").exists()          # No: not asked again, in any zone
     assert window.offer_startup_copy_cleanup() is False
     assert len(asked) == 1
@@ -686,9 +686,9 @@ def test_a_broken_startup_copy_is_offered_for_removal(window, tmp_path, monkeypa
     os.remove(tmp_path / "base" / "startup-copy-asked")                     # (a later login)
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
     assert window.offer_startup_copy_cleanup() is True
-    assert not (startup / "T-Play.exe").exists()
-    assert (tmp_path / "appdata" / "T-Play" / "removed-startup" / "T-Play.exe").exists()
-    assert enabled and window.settings["start_at_login"]                   # T-Play's own login entry is on
+    assert not (startup / "Pulse.exe").exists()
+    assert (tmp_path / "base" / "removed-startup" / "Pulse.exe").exists()
+    assert enabled and window.settings["start_at_login"]                   # Pulse's own login entry is on
 
 
 def test_keep_awake_off_from_talio_releases_at_once(window):
@@ -716,7 +716,7 @@ def test_startup_copy_question_only_once_per_login_and_failed_move_is_explained(
     from tplay import autostart, zones
     startup = tmp_path / "Startup"
     startup.mkdir()
-    (startup / "T-Play.exe").write_bytes(b"MZ")
+    (startup / "Pulse.exe").write_bytes(b"MZ")
     monkeypatch.setattr(autostart, "startup_folders", lambda: [str(startup)])
     monkeypatch.setattr(zones, "base_dir", lambda: str(tmp_path / "base"))
     monkeypatch.setattr(autostart, "enable", lambda *a, **k: None)

@@ -1,4 +1,4 @@
-"""Regression tests for the advisor's review of the T-Play side (docs/design/emergency-review-tplay.md): C1, H1-H4, M1-M6."""
+"""Regression tests for the advisor's review of the Pulse side (docs/design/emergency-review-tplay.md): C1, H1-H4, M1-M6."""
 
 import json
 import os
@@ -522,7 +522,7 @@ def test_r2_1_the_command_refuses_while_t_play_runs_unless_told_to_stop_it(tmp_p
     assert json.load(open(os.path.join(folder, "emergency", "state.json")))["active"]            # nothing was changed
     out.clear()
     assert main_module.end_emergency_command(True, base=base, out=out.append) == 0
-    assert sent == ["end-and-quit"] and "Start T-Play again" in out[0]
+    assert sent == ["end-and-quit"] and "Start Pulse again" in out[0]
     assert json.load(open(os.path.join(folder, "emergency", "state.json")))["active"] == []
     out.clear()
     assert main_module.end_emergency_command(False, base=base, out=out.append) == 0 and "nothing was active" in out[0]
@@ -615,7 +615,7 @@ def test_final_a_release_on_exit_does_not_delete_a_lock_file_that_is_not_ours(qa
         with open(path, "w") as f:
             f.write("1\nsomeone\nelsewhere\n")
         presenter.still_ours = lambda: False
-        presenter.release()                                            # what closing T-Play does
+        presenter.release()                                            # what closing Pulse does
         assert not presenter.holding
         assert os.path.exists(path) and open(path).read().startswith("1\n")
     finally:
@@ -638,7 +638,7 @@ def test_r2_l4_a_contact_that_opened_during_a_power_cut_clears_the_restored_aler
         manager.clock, manager.poll = clock, False
         manager.reader_factory = lambda c: readers.setdefault(c["id"], FakeReader(c))
         manager.restart()
-        readers["in1"].level = False                                # the contact is open (it opened while T-Play was off)
+        readers["in1"].level = False                                # the contact is open (it opened while Pulse was off)
         for _ in range(4):
             clock.now += 0.5
             manager.tick(clock.now)

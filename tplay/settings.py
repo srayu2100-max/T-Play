@@ -6,8 +6,8 @@ import stat
 import sys
 
 DEFAULTS = {
-    "start_at_login": False,      # open T-Play when the user logs in
-    "autoplay_on_start": True,    # start playing as soon as T-Play opens
+    "start_at_login": False,      # open Pulse when the user logs in
+    "autoplay_on_start": True,    # start playing as soon as Pulse opens
     "offline": True,              # save songs to disk for offline play
     "cache_limit_gb": 5,
     "download_ahead": 3,          # songs to download before they are needed
@@ -24,8 +24,8 @@ DEFAULTS = {
     "use_hours": False,           # play the schedule only within operating hours
     "hours": {str(d): ["07:00", "23:00"] for d in range(7)},
     "closed_mode": "silent",      # when closed: "silent" or "quiet" (fallback folder at 20%)
-    "control_on": False,          # let other T-Play computers control this window (needs network_key)
-    "network_key": "",            # the same key on every T-Play computer of the business
+    "control_on": False,          # let other Pulse computers control this window (needs network_key)
+    "network_key": "",            # the same key on every Pulse computer of the business
     "outlet_name": "",            # e.g. "Main hotel"; zones are grouped by outlet in the zone controller
     "remote_outlets": [],         # zone addresses typed in by hand ("10.8.0.5:47810"), e.g. over a VPN
     "zone_alerts": True,          # warn on the zone controller computer when a zone goes silent or offline
@@ -91,7 +91,7 @@ DEFAULTS = {
     "emergency_outputs": "all",   # "all" sound outputs, "zone" (this zone's own output) or a list of output ids
     "emergency_texts": {},        # kind -> {"title", "text", "text2"} from Talio
     "emergency_audio": {},        # kind -> https link of the recording, from Talio
-    "emergency_sounds": {},       # kind -> file name of the cached recording (managed by T-Play)
+    "emergency_sounds": {},       # kind -> file name of the cached recording (managed by Pulse)
     "emergency_hold_ms": 2000,    # how long "Hold to send" is held (1000-5000)
     "emergency_send_pin": "auto", # ask for a PIN before sending from this computer: "auto", "pin" or "none"
     "emergency_pin": "",          # separate PIN (6-8 digits) for the phone remote's emergency role and End here
@@ -137,7 +137,7 @@ def harden_file(path):
 
 
 def harden(directory):
-    """Fix the permissions of what an older T-Play left readable by every user of this computer (Linux, macOS)."""
+    """Fix the permissions of what an older Pulse left readable by every user of this computer (Linux, macOS)."""
     if os.name == "nt" or not os.path.isdir(directory):
         return
     private_dir(directory)
@@ -158,17 +158,40 @@ def harden(directory):
             pass
 
 
-def config_dir():
-    """Folder that holds settings.json and the offline cache."""
-    override = os.environ.get("TPLAY_HOME")
+def config_candidates(platform=None, home=None, environ=None):
+    """(new folder, old folder) for settings on this system. The new folder is named Pulse; the old one keeps the
+    name the app had before it was renamed (T-Play), and is where every computer installed earlier keeps its
+    settings, playlists, schedule, cache and recordings."""
+    platform = platform or sys.platform
+    environ = os.environ if environ is None else environ
+    home = home or os.path.expanduser("~")
+    if platform == "win32":
+        base = environ.get("APPDATA", home)
+        return os.path.join(base, "Pulse"), os.path.join(base, "T-Play")
+    if platform == "darwin":
+        base = os.path.join(home, "Library", "Application Support")
+        return os.path.join(base, "Pulse"), os.path.join(base, "T-Play")
+    base = environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config"))
+    # Not "pulse": ~/.config/pulse is PulseAudio's own folder, which people delete to fix sound problems.
+    return os.path.join(base, "pulse-player"), os.path.join(base, "t-play")
+
+
+def config_dir(platform=None, home=None, environ=None):
+    """Folder that holds settings.json and the offline cache.
+
+    A computer that already has the old folder (named T-Play, from before the app was renamed Pulse) keeps using
+    it: nothing is moved or copied, so an update can never lose or split someone's settings, and the old and the new
+    program (and a zone started by either) always see the same files. Only a computer with no old folder gets the
+    Pulse folder. If both exist, the one that has a settings.json is used (the Pulse one when both have one: it can
+    only have been made on purpose)."""
+    environ = os.environ if environ is None else environ
+    override = environ.get("TPLAY_HOME")
     if override:
         return override
-    home = os.path.expanduser("~")
-    if sys.platform == "win32":
-        return os.path.join(os.environ.get("APPDATA", home), "T-Play")
-    if sys.platform == "darwin":
-        return os.path.join(home, "Library", "Application Support", "T-Play")
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config")), "t-play")
+    new, old = config_candidates(platform, home, environ)
+    if os.path.isdir(old) and not os.path.isfile(os.path.join(new, "settings.json")):
+        return old
+    return new
 
 
 # What makes up a zone's schedule: planned from another computer and copied between zones.

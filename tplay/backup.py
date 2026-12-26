@@ -79,7 +79,7 @@ def read(path):
     except (OSError, ValueError) as error:
         raise ValueError("Could not read the backup: %s" % error)
     if not isinstance(data, dict):
-        raise ValueError("This is not a T-Play backup.")
+        raise ValueError("This is not a Pulse backup.")
     return data
 
 

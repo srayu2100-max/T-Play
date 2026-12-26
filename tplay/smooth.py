@@ -1,7 +1,7 @@
 """Smooth live streams: a short buffer in memory (owner, 8 Dec 2026: "need to fix the unstable internet for the live
 streaming, need the solution").
 
-A live stream is played through T-Play's own little server on this computer (127.0.0.1, a random key). That server
+A live stream is played through Pulse's own little server on this computer (127.0.0.1, a random key). That server
 reads the station all the time and keeps the last couple of minutes in memory. The player is fed from there,
 `seconds` behind live. When the internet drops, the player keeps playing what is in memory while the server
 reconnects in the background, within a second or two; when the station is back, the new sound is added to the
@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from .net import redirect_target, stream_connection
 
-USER_AGENT = "T-Play smooth stream"
+USER_AGENT = "T-Play smooth stream"     # unchanged on purpose (as before the rename)
 MAX_META_INTERVAL = 65536
 DEFAULT_RATE = 16000             # bytes per second when the station does not say (128 kbit/s)
 IDLE_STOP_S = 120                # a station nobody listens to is let go after this long
@@ -165,7 +165,7 @@ class Feed:
 
 
 class SmoothServer:
-    """The little server on this computer that T-Play's player reads live streams from."""
+    """The little server on this computer that Pulse's player reads live streams from."""
 
     def __init__(self):
         self.token = secrets.token_urlsafe(16)
@@ -248,7 +248,7 @@ class SmoothServer:
                         while pos >= feed.end and time.time() < until and not feed.stop.is_set():
                             feed.cond.wait(0.5)
                         if pos >= feed.end:
-                            return                        # the station did not come back: T-Play takes over
+                            return                        # the station did not come back: Pulse takes over
                     chunk = bytes(feed.data[pos - feed.start:pos - feed.start + 16384])
                 self.positions[link] = pos
                 feed.last_used = time.time()

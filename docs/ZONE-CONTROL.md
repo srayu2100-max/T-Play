@@ -1,6 +1,6 @@
 # Zone control and the phone remote: how they are protected
 
-(Applies to T-Play after 0.5.4. Talio's own connection is separate: see `TALIO-API.md`.)
+(Applies to Pulse after 0.5.4. Talio's own connection is separate: see `TALIO-API.md`.)
 
 ## Discovery and the network key
 
@@ -27,7 +27,7 @@
 * Not covered: the traffic itself is still plain HTTP (anyone on the network can read the status, and can forward a
   signed request once within the two minutes). Use a VPN between buildings, and a separate network for guests; TLS
   with a certificate per business is the next step.
-* Older T-Play versions (0.5.4 and before) sent the key in `X-TPlay-Key`; the player no longer accepts it, and a new
+* Older Pulse versions (0.5.4 and before) sent the key in `X-TPlay-Key`; the player no longer accepts it, and a new
   controller cannot talk to an old player. All computers of a business must run the same release.
 
 ## Phone remote
@@ -39,7 +39,7 @@
   during an attack. Only wrong tries are counted. 5 wrong tries in a minute lock that address for 1 minute, then
   2, 4 ... up to 10 minutes for each further lock (a right PIN from a locked address is refused too). Above 20 wrong
   tries a minute from all addresses together each wrong try is also delayed a second in its own thread (no queue, and
-  right PINs never wait), and a warning is shown in T-Play's window and written to the log.
+  right PINs never wait), and a warning is shown in Pulse's window and written to the log.
 * Guessing cost: one address gets about 5 tries per 10 minutes once it has been locked a few times, i.e. under 1,000
   tries a day. A 6-digit PIN (a million) therefore takes years from one address, 8 digits far longer; many
   addresses speed it up and trigger the warning. A PIN is not a strong secret: use 8 digits and keep the remote off
@@ -58,12 +58,12 @@ See `tplay/sources.py` and `TALIO-API.md`: the same check covers Talio, `/comman
 ## Release notes for the update that brings this (0.5.5)
 
 * **Versions cannot control each other.** A computer with this update cannot control, or be controlled by, one with
-  0.5.4 or older, because the network key is no longer sent. Update every T-Play computer of the business on the same
+  0.5.4 or older, because the network key is no longer sent. Update every Pulse computer of the business on the same
   day (they update themselves; check Settings › About on each).
 * **Phones sign in again** to the phone remote (the old saved PIN is not used any more).
 * **PINs need 6 to 8 digits.** A shorter PIN already saved still works until it is changed, but Settings will not save a
   remote with a shorter one.
-* If Talio sends a stream from the venue's own network, or a music folder this computer does not use yet, T-Play leaves
+* If Talio sends a stream from the venue's own network, or a music folder this computer does not use yet, Pulse leaves
   it out (and keeps what it had): tick "Let Talio and other controllers start streams from this network" or add a song
   from that folder to a playlist on the computer. Settings › Talio shows what was left out, and Talio gets it in
   `status.blocked` and `results[].config_warning`.
@@ -91,7 +91,7 @@ messages travel on the venue network without Talio or the internet.
   `emergency_clear` and `emergency_status`: it cannot pause or change the music. A manager may also send a custom text;
   a staff PIN gets `emergency_status`, and `emergency_start` only when the owner ticks "The phone remote's staff PIN may
   also send an emergency message". Staff cannot give the All clear. Everything an alert needs except kind, test, scope
-  and (manager only) text is filled in by T-Play; a phone cannot choose a title, recipients or an origin.
+  and (manager only) text is filled in by Pulse; a phone cannot choose a title, recipients or an origin.
 * **`POST /trigger`.** A building system (BMS, gateway, Node-RED) starts a message through an input configured on
   that computer. The body is `{"v": 1, "input": "<id>", "action": "start|clear|test|heartbeat", "ts": <unix s>,
   "nonce": "<hex>", "sig": "<hex>"}` with `sig = HMAC-SHA256(trigger key, "TPlayTrigger1\n<input>\n<action>\n<ts>\n<nonce>")`.
