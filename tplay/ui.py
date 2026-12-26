@@ -1923,7 +1923,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     return True
                 continue
             try:
-                request = urllib.request.Request(track.source, headers={"User-Agent": "Pulse"})
+                request = urllib.request.Request(track.source, headers={"User-Agent": "T-Play"})
                 from .net import ssl_context
                 with urllib.request.urlopen(request, timeout=5, context=ssl_context()) as response:
                     response.read(1)

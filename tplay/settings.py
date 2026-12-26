@@ -172,7 +172,8 @@ def config_candidates(platform=None, home=None, environ=None):
         base = os.path.join(home, "Library", "Application Support")
         return os.path.join(base, "Pulse"), os.path.join(base, "T-Play")
     base = environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config"))
-    return os.path.join(base, "pulse"), os.path.join(base, "t-play")
+    # Not "pulse": ~/.config/pulse is PulseAudio's own folder, which people delete to fix sound problems.
+    return os.path.join(base, "pulse-player"), os.path.join(base, "t-play")
 
 
 def config_dir(platform=None, home=None, environ=None):

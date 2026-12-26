@@ -762,7 +762,7 @@ def fetch_sound(url, folder, kind, policy, opener=None, timeout=60):
     if ext not in SOUND_EXTENSIONS:
         raise ValueError("the link does not end in %s" % "/".join(SOUND_EXTENSIONS))
     opener = opener or urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_context()), Checked())
-    request = urllib.request.Request(link, headers={"User-Agent": "Pulse-emergency"})
+    request = urllib.request.Request(link, headers={"User-Agent": "T-Play-emergency"})
     try:
         with opener.open(request, timeout=timeout) as response:
             length = response.headers.get("Content-Length")

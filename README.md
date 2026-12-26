@@ -1,6 +1,6 @@
 # Pulse
 
-*(Pulse was called T-Play until December 2026. The code package is still `tplay`, the repository is still named T-Play, and computers installed earlier update themselves normally.)*
+*(Pulse was called T-Play until December 2026. The code package is still `tplay`, the repository is still named T-Play, and computers installed earlier update themselves normally. On a Mac that updated itself the app keeps its file name `T-Play.app`; it is Pulse inside. Drag the new `Pulse.app` in only on a clean install: a second copy would leave the old one opening at login.)*
 
 A music player for Windows, macOS and Linux that keeps playing all day and works offline. Playback is built in: there is nothing else to install, and no VLC is needed.
 
@@ -62,7 +62,7 @@ Options: `--autoplay` starts playing the saved queue at once; `--background` sta
 
 On Linux, the system needs PulseAudio or PipeWire for sound and the libva library (both standard on Ubuntu, Fedora, Mint and most desktops). If Pulse says its audio engine could not start, on Ubuntu or Debian run `sudo apt install libva2 libva-drm2 libpulse0`.
 
-Settings and the offline cache are kept in `%APPDATA%\Pulse` on Windows, `~/Library/Application Support/Pulse` on macOS, and `~/.config/pulse` on Linux. A computer that was set up when the app was still called T-Play keeps using its old folder (`%APPDATA%\T-Play`, `~/Library/Application Support/T-Play`, `~/.config/t-play`): nothing is moved, so an update never loses settings.
+Settings and the offline cache are kept in `%APPDATA%\Pulse` on Windows, `~/Library/Application Support/Pulse` on macOS, and `~/.config/pulse-player` on Linux (not `~/.config/pulse`, which is PulseAudio's). A computer that was set up when the app was still called T-Play keeps using its old folder (`%APPDATA%\T-Play`, `~/Library/Application Support/T-Play`, `~/.config/t-play`): nothing is moved, so an update never loses settings.
 
 ## Troubleshooting: "Failed to load Python DLL ...\Startup\_internal\python312.dll" (Windows)
 

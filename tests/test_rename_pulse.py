@@ -30,7 +30,8 @@ def test_the_name_is_pulse_and_the_old_name_is_kept_for_compatibility():
 def test_the_old_name_is_left_only_where_old_installs_need_it():
     """Source files that still say "T-Play" are the ones that must: the settings folder, the login entries, the
     release files, the Talio User-Agent and the key of the stream recordings."""
-    allowed = {"settings.py", "autostart.py", "updater.py", "talio.py", "streambackup.py", "__init__.py"}
+    allowed = {"settings.py", "autostart.py", "updater.py", "talio.py", "streambackup.py", "__init__.py", "playlist.py",
+               "smooth.py", "ui.py", "emergency.py"}      # the last four: the User-Agent that streams saw before
     found = {p.name for p in (ROOT / "tplay").glob("*.py") if "T-Play" in p.read_text(encoding="utf-8")}
     assert found <= allowed, "T-Play is still written in: %s" % sorted(found - allowed)
     for name in ("README.md", "docs/EMERGENCY.md", "docs/ZONE-CONTROL.md", "packaging/windows/READ ME.txt",
@@ -66,7 +67,7 @@ def test_the_one_copy_lock_name_is_the_same_as_before_the_rename(monkeypatch):
 SHAPES = {
     "win32": (lambda home: {"APPDATA": str(home / "AppData" / "Roaming")}, lambda home: home / "AppData" / "Roaming", "Pulse", "T-Play"),
     "darwin": (lambda home: {}, lambda home: home / "Library" / "Application Support", "Pulse", "T-Play"),
-    "linux": (lambda home: {}, lambda home: home / ".config", "pulse", "t-play"),
+    "linux": (lambda home: {}, lambda home: home / ".config", "pulse-player", "t-play"),
 }
 
 
@@ -100,7 +101,7 @@ def test_settings_folder_override_and_real_platform(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("APPDATA", str(tmp_path / "ad"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert os.path.basename(settings.config_dir()).lower() in ("pulse",)
+    assert os.path.basename(settings.config_dir()).lower() in ("pulse", "pulse-player")
 
 
 def test_the_zone_folders_stay_under_the_old_folder(tmp_path, monkeypatch):
@@ -332,14 +333,71 @@ def test_startup_folder_copies_of_either_name_are_found(tmp_path):
 
 # ---- the Windows installer ---------------------------------------------------------------------------------------
 
-def test_the_windows_installer_replaces_the_old_program_and_login_entries():
+def test_the_windows_installer_keeps_t_play_exe_working_and_moves_only_its_own_entries():
     text = (ROOT / "packaging" / "windows" / "Pulse.iss").read_text(encoding="utf-8")
     assert "AppName=Pulse" in text and "OutputBaseFilename=Pulse-Windows-Setup" in text and "UsePreviousAppDir=yes" in text
-    for line in ('Name: "{app}\\T-Play.exe"', 'Name: "{autoprograms}\\T-Play.lnk"', 'Name: "{autodesktop}\\T-Play.lnk"'):
-        assert "Type: files; " + line in text.replace('Type: files; Name', 'Type: files; Name'), line
-    assert "MoveLoginEntries" in text and "'\\T-Play.exe', '\\Pulse.exe'" in text
-    assert "{userappdata}\\T-Play" in text and "{userappdata}\\Pulse" in text      # both settings folders are backed up
-    assert "T-Play (" in text and "Pulse (" in text                                # both kinds of zone entries are removed
+    install_delete = text.split("[InstallDelete]")[1].split("\n[Files]")[0]
+    assert "Name: \"{app}\\T-Play.exe\"" not in install_delete        # never deleted before the copy
+    assert "{autodesktop}" not in install_delete.split("Type:", 1)[1]                          # the desktop shortcut keeps working
+    assert 'DestName: "T-Play.exe"; Flags: ignoreversion; Check: HadTPlay' in text           # the new program is also T-Play.exe
+    assert "function HadTPlay" in text and "HadTPlay;" in text                                # answered before any file is copied
+    # login entries: only this installation's T-Play.exe, and a Pulse entry that exists is never overwritten
+    assert "CommandStartsWith(Value, OldExe, Rest)" in text and "OldExe := ExpandConstant('{app}\\T-Play.exe')" in text
+    assert "if RegValueExists(HKCU, RunKey, NewName) then" in text
+    assert "'\\T-Play.exe', '\\Pulse.exe'" not in text
+    # Startup folders: the setup removes only T-Play*.exe, never "Pulse*.exe" of other companies
+    assert "DeleteExeCopies(Folder, 'T-Play*.exe')" in text and "'Pulse*.exe'" not in text
+    assert "{userappdata}\\T-Play" in text and "{userappdata}\\Pulse" in text
+    assert all(len(line) < 160 for line in text.splitlines())
+
+
+def test_only_this_programs_own_startup_copy_names_are_matched(tmp_path):
+    for name in ("Pulse.exe", "pulse (2).exe", "Pulse - Copy.exe", "T-Play.exe", "T-Play (3).exe"):
+        assert autostart._startup_copy_name(name), name
+    for name in ("PulseSecure.exe", "Pulse Monitor.exe", "Pulse.lnk", "Other.exe", "Pulsex.exe"):
+        assert not autostart._startup_copy_name(name), name
+    for name in ("PulseSecure.exe", "Pulse.exe"):
+        (tmp_path / name).write_bytes(b"MZ")
+    assert [os.path.basename(p) for p in autostart.broken_startup_copies(str(tmp_path))] == ["Pulse.exe"]
+
+
+def test_a_program_started_under_its_old_name_writes_the_new_name_in_the_login_entry(tmp_path, monkeypatch):
+    for old, new in (("T-Play.exe", "Pulse.exe"), ("T-Play", "Pulse")):
+        folder = tmp_path / new
+        folder.mkdir()
+        (folder / new).write_bytes(b"x")
+        assert autostart._program(str(folder / old)) == str(folder / new)
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    assert autostart._program(str(lone / "T-Play.exe")) == str(lone / "T-Play.exe")     # no Pulse beside it: unchanged
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Pulse" / "T-Play"))
+    assert autostart.command("Lobby")[0] == str(tmp_path / "Pulse" / "Pulse")
+
+
+def test_the_mac_app_gets_a_t_play_link_before_signing_and_ci_checks_old_updaters():
+    text = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    link = text.index("ln -s Pulse dist/Pulse.app/Contents/MacOS/T-Play")
+    assert link < text.index("codesign --force --deep --options runtime") and link < text.index("codesign --force --deep --sign -")
+    assert "codesign --verify --deep --strict --verbose=2 dist/Pulse.app" in text
+    assert "ref: 62f9198916ffd4ddb5533374888fd9b70d191be7" in text and "path: before-rename" in text
+    assert text.count('sys.path.insert(0, "before-rename")') == 2                              # macOS and Linux use the old updater
+    assert "Check an old T-Play install upgrades to Pulse (Windows)" in text
+
+
+def test_streams_and_downloads_still_say_what_they_said_before_the_rename():
+    from tplay import playlist, smooth
+    assert playlist.USER_AGENT == "T-Play/0.1" and smooth.USER_AGENT == "T-Play smooth stream"
+    for name, text in (("ui.py", '"User-Agent": "T-Play"'), ("emergency.py", '"User-Agent": "T-Play-emergency"')):
+        assert text in (ROOT / "tplay" / name).read_text(encoding="utf-8")
+
+
+def test_a_new_linux_install_does_not_use_pulseaudios_folder(tmp_path):
+    new, old = settings.config_candidates("linux", str(tmp_path), {})
+    assert os.path.basename(new) == "pulse-player" and os.path.basename(old) == "t-play"
+    for platform in ("linux", "darwin", "win32"):
+        assert os.path.basename(settings.config_candidates(platform, str(tmp_path), {"APPDATA": str(tmp_path)})[0]).lower() != "pulse" \
+            or platform != "linux"
 
 
 # ---- the player box ---------------------------------------------------------------------------------------------

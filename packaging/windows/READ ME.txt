@@ -1,5 +1,5 @@
 Pulse, portable folder
-=======================
+======================
 
 Keep this whole folder together. Pulse.exe needs the "_internal" folder that is next to it.
 

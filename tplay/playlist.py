@@ -16,7 +16,7 @@ MEDIA_EXT = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".mpg", ".mpeg", ".wmv", ".m4v", ".ts",
 }
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
-USER_AGENT = "Pulse/0.1"
+USER_AGENT = "T-Play/0.1"     # unchanged on purpose: stations may know players by this name
 
 
 @dataclass

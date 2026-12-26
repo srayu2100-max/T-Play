@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from .net import redirect_target, stream_connection
 
-USER_AGENT = "Pulse smooth stream"
+USER_AGENT = "T-Play smooth stream"     # unchanged on purpose (as before the rename)
 MAX_META_INTERVAL = 65536
 DEFAULT_RATE = 16000             # bytes per second when the station does not say (128 kbit/s)
 IDLE_STOP_S = 120                # a station nobody listens to is let go after this long

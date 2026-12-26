@@ -186,7 +186,7 @@ A message is meant to be ended by the people who sent it. If it cannot be, use t
    - every file in `emergency/active/` and the file `emergency/presenter.lock` in the settings folder.
 
    The settings folder is `%APPDATA%\Pulse` on Windows, `~/Library/Application Support/Pulse` on macOS and
-   `~/.config/pulse` on Linux (`$XDG_CONFIG_HOME/pulse` if that is set). A computer set up before the app was
+   `~/.config/pulse-player` on Linux (`$XDG_CONFIG_HOME/pulse-player` if that is set). A computer set up before the app was
    renamed from T-Play keeps its old folder instead: `%APPDATA%\T-Play`, `~/Library/Application Support/T-Play`,
    `~/.config/t-play`.
 

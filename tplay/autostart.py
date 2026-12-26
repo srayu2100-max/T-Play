@@ -41,8 +41,19 @@ def _windows_entry(winreg, key, zone):
 
 def command(zone=""):
     """The command that starts Pulse (for this zone) and begins playing."""
-    base = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "tplay"]
+    base = [_program()] if getattr(sys, "frozen", False) else [sys.executable, "-m", "tplay"]
     return base + (["--zone", zone] if zone else []) + ["--autoplay"]
+
+
+def _program(executable=None):
+    """The program a login entry should start. When Pulse was started under its old name (T-Play.exe, or a T-Play link
+    to Pulse) and the Pulse program is beside it, that one: so the entry written never carries the old name."""
+    executable = executable or sys.executable
+    folder, name = os.path.split(executable)
+    new = {"t-play.exe": "Pulse.exe", "t-play": "Pulse"}.get(name.lower())
+    if new and os.path.isfile(os.path.join(folder, new)):
+        return os.path.join(folder, new)
+    return executable
 
 
 def mac_plist_path(home=None, zone=""):
@@ -200,8 +211,17 @@ def startup_folders():
     return folders
 
 
+# Only names a copy of this program gets: Pulse.exe, "Pulse (2).exe", "Pulse - Copy.exe", and anything T-Play*.exe.
+# Another company's "PulseSomething.exe" is not ours.
+_COPY_NAME = re.compile(r"^(pulse( \(\d+\)| - copy( \(\d+\))?)?|t-play.*)\.exe$", re.IGNORECASE)
+
+
+def _startup_copy_name(name):
+    return bool(_COPY_NAME.match(name))
+
+
 def broken_startup_copies(folder):
-    """Pulse*.exe and T-Play*.exe files in folder with no _internal folder beside them: copies that cannot start. A shortcut
+    """Pulse.exe, Pulse (2).exe, Pulse - Copy.exe and T-Play*.exe files in folder with no _internal folder beside them: copies that cannot start. A shortcut
     (.lnk), other programs, and a whole Pulse folder (with its _internal) are not listed."""
     try:
         names = sorted(os.listdir(folder))
@@ -209,8 +229,7 @@ def broken_startup_copies(folder):
         return []
     if os.path.isdir(os.path.join(folder, "_internal")):
         return []
-    return [os.path.join(folder, n) for n in names
-            if n.lower().endswith(".exe") and n.lower().startswith(("pulse", "t-play")) and os.path.isfile(os.path.join(folder, n))]
+    return [os.path.join(folder, n) for n in names if _startup_copy_name(n) and os.path.isfile(os.path.join(folder, n))]
 
 
 def set_aside(path, folder):
