@@ -211,9 +211,9 @@ def startup_folders():
     return folders
 
 
-# Only names a copy of this program gets: Pulse.exe, "Pulse (2).exe", "Pulse - Copy.exe", and anything T-Play*.exe.
+# Only names a copy of this program gets: Pulse.exe, "Pulse (2).exe", "Pulse (Lobby).exe", "Pulse - Copy.exe", and anything T-Play*.exe.
 # Another company's "PulseSomething.exe" is not ours.
-_COPY_NAME = re.compile(r"^(pulse( \(\d+\)| - copy( \(\d+\))?)?|t-play.*)\.exe$", re.IGNORECASE)
+_COPY_NAME = re.compile(r"^(pulse( \([^)]*\)| - copy( \(\d+\))?)?|t-play.*)\.exe$", re.IGNORECASE)
 
 
 def _startup_copy_name(name):
